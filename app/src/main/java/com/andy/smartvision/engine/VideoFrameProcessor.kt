@@ -3,6 +3,7 @@ package com.andy.smartvision.engine
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.PointF
+import android.graphics.RectF
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -10,6 +11,7 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
 import com.andy.smartvision.ai.FaceAnalyzer
+import com.andy.smartvision.ai.ObjectDetectorHelper
 import com.andy.smartvision.model.FrameStats
 import com.andy.smartvision.model.ScanConfig
 import kotlinx.coroutines.Dispatchers
@@ -19,19 +21,14 @@ import java.nio.ByteBuffer
 
 class VideoFrameProcessor(
     private val context: Context,
-    private val faceAnalyzer: FaceAnalyzer
+    private val faceAnalyzer: FaceAnalyzer,
+    private val objectDetector: ObjectDetectorHelper
 ) {
-    /**
-     * Xử lý video <= 90s:
-     * - Quét từng khung hình theo bước thời gian (fpsOutput)
-     * - Vẽ khung tracking + bảng thông số góc trên
-     * - Mã hóa bằng phần cứng (MediaCodec H.264) ra file _AI.mp4
-     */
     suspend fun processVideoToMp4(
         uri: Uri,
         outputFile: File,
         config: ScanConfig,
-        targetFps: Int = 10, // 10-15 fps giúp K90 Pro Max mát máy và xử lý 90s rất nhanh
+        targetFps: Int = 10,
         onProgress: (percent: Int) -> Unit
     ): Boolean = withContext(Dispatchers.Default) {
         val retriever = MediaMetadataRetriever()
@@ -43,13 +40,12 @@ class VideoFrameProcessor(
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull() ?: return@withContext false
 
-            // Chốt cứng giới hạn tối đa 90 giây
             val safeDurationMs = durationMs.coerceAtMost(90_000L)
             val sampleFrame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?: return@withContext false
 
-            // Chuẩn hóa kích thước chẵn (bắt buộc với H.264 MediaCodec) & giới hạn cạnh dài 1280px để đỡ nóng
-            val scale = (1280f / maxOf(sampleFrame.width, sampleFrame.height)).coerceAtMost(1f)
+            // Chuẩn hóa kích thước chẵn (bắt buộc với H.264) & giới hạn cạnh dài 960px để render nhanh, mát máy
+            val scale = (960f / maxOf(sampleFrame.width, sampleFrame.height)).coerceAtMost(1f)
             val width = ((sampleFrame.width * scale).toInt() / 2) * 2
             val height = ((sampleFrame.height * scale).toInt() / 2) * 2
 
@@ -85,12 +81,30 @@ class VideoFrameProcessor(
                     faceAnalyzer.detectFaces(resized, config.classifyAgeGender)
                 } else emptyList()
 
-                val stats = FrameStats(personCount = faces.size)
+                val objects = if (config.detectVehiclesAndPets) {
+                    objectDetector.detect(resized, config.detectBrandAndColor)
+                } else emptyList()
+
+                val cars = objects.count { it.label == "Ô tô" }
+                val motorbikes = objects.count { it.label == "Xe máy" }
+                val bicycles = objects.count { it.label == "Xe đạp" }
+                val pets = objects.count { it.label == "Chó" || it.label == "Mèo" }
+                val personsFromObj = objects.count { it.label == "Người" }
+
+                val stats = FrameStats(
+                    personCount = maxOf(faces.size, personsFromObj),
+                    vehicleCount = cars + motorbikes + bicycles,
+                    carCount = cars,
+                    motorbikeCount = motorbikes,
+                    bicycleCount = bicycles,
+                    petCount = pets
+                )
+
                 val drawn = OverlayDrawer.drawOverlays(
                     source = resized,
                     faces = faces,
-                    vehicles = emptyList(),
-                    plateBoxes = emptyList(),
+                    vehicles = objects,
+                    plateBoxes = emptyList<Pair<RectF, String>>(),
                     stats = stats,
                     config = config,
                     virtualLine = virtualLine
@@ -118,7 +132,6 @@ class VideoFrameProcessor(
                 withContext(Dispatchers.Main) { onProgress(percent) }
             }
 
-            // Gửi tín hiệu kết thúc (EOS)
             val inIndex = encoder.dequeueInputBuffer(10_000)
             if (inIndex >= 0) {
                 encoder.queueInputBuffer(inIndex, 0, 0, safeDurationMs * 1000L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)

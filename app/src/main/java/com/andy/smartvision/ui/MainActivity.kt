@@ -20,6 +20,7 @@ import com.andy.smartvision.ai.ObjectDetectorHelper
 import com.andy.smartvision.ai.PlateOcrAnalyzer
 import com.andy.smartvision.databinding.ActivityMainBinding
 import com.andy.smartvision.engine.OverlayDrawer
+import com.andy.smartvision.engine.VideoFrameProcessor
 import com.andy.smartvision.model.FrameStats
 import com.andy.smartvision.model.ScanConfig
 import com.andy.smartvision.model.ScanPreset
@@ -35,17 +36,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var faceAnalyzer: FaceAnalyzer
     private lateinit var plateOcrAnalyzer: PlateOcrAnalyzer
     private lateinit var objectDetector: ObjectDetectorHelper
+    private lateinit var videoProcessor: VideoFrameProcessor
     private lateinit var storage: SessionStorage
 
     private var selectedUri: Uri? = null
     private var isVideoSelected: Boolean = false
     private var lastResultBitmap: Bitmap? = null
+    private var lastResultVideoFile: File? = null
     private var lastSessionDir: File? = null
 
     private val pickImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             selectedUri = uri
             isVideoSelected = false
+            lastResultVideoFile = null
             binding.btnSaveResult.visibility = View.GONE
             binding.ivPreview.setImageURI(uri)
             binding.tvStatus.text = "Đã chọn ẢNH. Sẵn sàng phân tích!"
@@ -61,8 +65,9 @@ class MainActivity : AppCompatActivity() {
             } else {
                 selectedUri = uri
                 isVideoSelected = true
+                lastResultBitmap = null
                 binding.btnSaveResult.visibility = View.GONE
-                binding.tvStatus.text = "Đã chọn VIDEO (${durationMs / 1000}s). Sẵn sàng phân tích!"
+                binding.tvStatus.text = "Đã chọn VIDEO (${durationMs / 1000}s). Sẵn sàng tracking từng khung hình!"
             }
         }
     }
@@ -75,6 +80,7 @@ class MainActivity : AppCompatActivity() {
         faceAnalyzer = FaceAnalyzer()
         plateOcrAnalyzer = PlateOcrAnalyzer()
         objectDetector = ObjectDetectorHelper(this)
+        videoProcessor = VideoFrameProcessor(this, faceAnalyzer, objectDetector)
         storage = SessionStorage(this)
 
         setupButtons()
@@ -95,20 +101,27 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             if (isVideoSelected) {
-                processVideoPreview(uri)
+                processFullVideo(uri)
             } else {
                 processImage(uri)
             }
         }
 
         binding.btnSaveResult.setOnClickListener {
-            val bmp = lastResultBitmap
             val dir = lastSessionDir
-            if (bmp == null || dir == null) {
+            if (dir == null) {
                 Toast.makeText(this, "Chưa có kết quả để lưu!", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            saveConfirmedResult(bmp, dir)
+            if (isVideoSelected) {
+                val vidFile = lastResultVideoFile
+                if (vidFile != null && vidFile.exists()) {
+                    saveVideoToGallery(vidFile, dir)
+                }
+            } else {
+                val bmp = lastResultBitmap
+                if (bmp != null) saveConfirmedResult(bmp, dir)
+            }
         }
     }
 
@@ -200,49 +213,50 @@ class MainActivity : AppCompatActivity() {
                 lastResultBitmap = result
                 lastSessionDir = storage.createSessionDir("IMG")
                 binding.ivPreview.setImageBitmap(result)
+                binding.btnSaveResult.text = "LƯU ẢNH VÀO THƯ VIỆN (SAVE)"
                 binding.btnSaveResult.visibility = View.VISIBLE
-                binding.tvStatus.text = "✅ Phân tích xong! Kiểm tra kết quả rồi bấm LƯU KẾT QUẢ (SAVE)."
+                binding.tvStatus.text = "✅ Phân tích xong! Kiểm tra kết quả rồi bấm LƯU ẢNH."
             } else {
                 binding.tvStatus.text = "Không thể đọc file ảnh đã chọn."
             }
         }
     }
 
-    private fun processVideoPreview(uri: Uri) {
+    private fun processFullVideo(uri: Uri) {
         val config = currentConfig()
-        binding.tvStatus.text = "Đang trích khung hình & phân tích video (≤90s)..."
+        binding.tvStatus.text = "Đang tracking từng khung hình video: 0%..."
         binding.btnProcess.isEnabled = false
         binding.btnSaveResult.visibility = View.GONE
 
         lifecycleScope.launch {
-            val result = withContext(Dispatchers.Default) {
-                val retriever = MediaMetadataRetriever()
-                val frame: Bitmap? = try {
-                    retriever.setDataSource(this@MainActivity, uri)
-                    retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        ?: retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                } finally {
-                    retriever.release()
-                }
-                if (frame != null) analyzeBitmap(frame, config) else null
+            val sessionDir = storage.createSessionDir("VID")
+            val outputFile = File(sessionDir, "${sessionDir.name}_AI.mp4")
+
+            val ok = videoProcessor.processVideoToMp4(
+                uri = uri,
+                outputFile = outputFile,
+                config = config,
+                targetFps = 10
+            ) { percent ->
+                binding.tvStatus.text = "Đang tracking từng khung hình & ghép video: $percent%"
             }
 
             binding.btnProcess.isEnabled = true
-            if (result != null) {
-                lastResultBitmap = result
-                lastSessionDir = storage.createSessionDir("VID")
-                binding.ivPreview.setImageBitmap(result)
+            if (ok && outputFile.exists()) {
+                lastSessionDir = sessionDir
+                lastResultVideoFile = outputFile
+                binding.btnSaveResult.text = "LƯU VIDEO (.MP4) VÀO THƯ VIỆN"
                 binding.btnSaveResult.visibility = View.VISIBLE
-                binding.tvStatus.text = "✅ Xem trước xong! Kiểm tra rồi bấm LƯU KẾT QUẢ (SAVE)."
+                binding.tvStatus.text = "✅ Đã ghép xong video tracking (.mp4)! Bấm LƯU VIDEO để xem trong Thư viện."
             } else {
-                binding.tvStatus.text = "Không thể đọc khung hình từ video."
+                binding.tvStatus.text = "❌ Không thể xuất video .mp4. Hãy thử video ngắn hơn."
             }
         }
     }
 
     private fun saveConfirmedResult(bitmap: Bitmap, sessionDir: File) {
         lifecycleScope.launch(Dispatchers.IO) {
-            selectedUri?.let { storage.copyRawFromUri(sessionDir, it, isVideoSelected) }
+            selectedUri?.let { storage.copyRawFromUri(sessionDir, it, false) }
             storage.saveAiBitmap(sessionDir, bitmap)
 
             val filename = "${sessionDir.name}_AI.jpg"
@@ -261,8 +275,32 @@ class MainActivity : AppCompatActivity() {
             }
 
             withContext(Dispatchers.Main) {
-                binding.tvStatus.text = "💾 Đã lưu vào Thư viện (Pictures/SmartVisionAI) & Phiên ${sessionDir.name}"
-                Toast.makeText(this@MainActivity, "Đã lưu vào Thư viện ảnh!", Toast.LENGTH_SHORT).show()
+                binding.tvStatus.text = "💾 Đã lưu ảnh vào Pictures/SmartVisionAI & Phiên ${sessionDir.name}"
+                Toast.makeText(this@MainActivity, "Đã lưu ảnh vào Thư viện!", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun saveVideoToGallery(videoFile: File, sessionDir: File) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val filename = "${sessionDir.name}_AI.mp4"
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, filename)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/SmartVisionAI")
+                }
+            }
+            val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+            uri?.let { dest ->
+                contentResolver.openOutputStream(dest)?.use { out ->
+                    videoFile.inputStream().use { input -> input.copyTo(out) }
+                }
+            }
+
+            withContext(Dispatchers.Main) {
+                binding.tvStatus.text = "💾 Đã lưu video vào Movies/SmartVisionAI/$filename"
+                Toast.makeText(this@MainActivity, "Đã lưu video (.mp4) vào Thư viện!", Toast.LENGTH_SHORT).show()
             }
         }
     }
