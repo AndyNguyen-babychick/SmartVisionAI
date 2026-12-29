@@ -16,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.andy.smartvision.ai.FaceAnalyzer
+import com.andy.smartvision.ai.ObjectDetectorHelper
 import com.andy.smartvision.ai.PlateOcrAnalyzer
 import com.andy.smartvision.databinding.ActivityMainBinding
 import com.andy.smartvision.engine.OverlayDrawer
@@ -33,6 +34,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var faceAnalyzer: FaceAnalyzer
     private lateinit var plateOcrAnalyzer: PlateOcrAnalyzer
+    private lateinit var objectDetector: ObjectDetectorHelper
     private lateinit var storage: SessionStorage
 
     private var selectedUri: Uri? = null
@@ -72,6 +74,7 @@ class MainActivity : AppCompatActivity() {
 
         faceAnalyzer = FaceAnalyzer()
         plateOcrAnalyzer = PlateOcrAnalyzer()
+        objectDetector = ObjectDetectorHelper(this)
         storage = SessionStorage(this)
 
         setupButtons()
@@ -131,9 +134,57 @@ class MainActivity : AppCompatActivity() {
         showWatermark = binding.swWatermark.isChecked
     )
 
+    private suspend fun analyzeBitmap(bitmap: Bitmap, config: ScanConfig): Bitmap {
+        val faces = if (config.detectFaces) {
+            faceAnalyzer.detectFaces(bitmap, config.classifyAgeGender)
+        } else emptyList()
+
+        val objects = if (config.detectVehiclesAndPets) {
+            objectDetector.detect(bitmap, config.detectBrandAndColor)
+        } else emptyList()
+
+        val cars = objects.count { it.label == "Ô tô" }
+        val motorbikes = objects.count { it.label == "Xe máy" }
+        val bicycles = objects.count { it.label == "Xe đạp" }
+        val pets = objects.count { it.label == "Chó" || it.label == "Mèo" }
+        val personsFromObj = objects.count { it.label == "Người" }
+
+        val plateBoxes = mutableListOf<Pair<RectF, String>>()
+        if (config.detectPlatesAndOcr) {
+            val text = plateOcrAnalyzer.readPlateText(bitmap)
+            if (text != "UNKNOWN") {
+                plateBoxes.add(Pair(RectF(20f, 20f, 260f, 80f), text))
+            }
+        }
+
+        val stats = FrameStats(
+            personCount = maxOf(faces.size, personsFromObj),
+            vehicleCount = cars + motorbikes + bicycles,
+            carCount = cars,
+            motorbikeCount = motorbikes,
+            bicycleCount = bicycles,
+            petCount = pets,
+            plateCount = plateBoxes.size
+        )
+
+        val line = if (config.useVirtualLine) {
+            Pair(PointF(0f, bitmap.height * 0.65f), PointF(bitmap.width.toFloat(), bitmap.height * 0.65f))
+        } else null
+
+        return OverlayDrawer.drawOverlays(
+            source = bitmap,
+            faces = faces,
+            vehicles = objects,
+            plateBoxes = plateBoxes,
+            stats = stats,
+            config = config,
+            virtualLine = line
+        )
+    }
+
     private fun processImage(uri: Uri) {
         val config = currentConfig()
-        binding.tvStatus.text = "Đang phân tích ảnh offline..."
+        binding.tvStatus.text = "Đang phân tích ảnh offline (Mặt + Xe + Thú + Màu)..."
         binding.btnProcess.isEnabled = false
         binding.btnSaveResult.visibility = View.GONE
 
@@ -141,37 +192,7 @@ class MainActivity : AppCompatActivity() {
             val result = withContext(Dispatchers.Default) {
                 val bitmap = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
                     ?: return@withContext null
-
-                val faces = if (config.detectFaces) {
-                    faceAnalyzer.detectFaces(bitmap, config.classifyAgeGender)
-                } else emptyList()
-
-                val plateBoxes = mutableListOf<Pair<RectF, String>>()
-                if (config.detectPlatesAndOcr) {
-                    val text = plateOcrAnalyzer.readPlateText(bitmap)
-                    if (text != "UNKNOWN") {
-                        plateBoxes.add(Pair(RectF(20f, 20f, 220f, 80f), text))
-                    }
-                }
-
-                val stats = FrameStats(
-                    personCount = faces.size,
-                    plateCount = plateBoxes.size
-                )
-                val line = if (config.useVirtualLine) {
-                    Pair(PointF(0f, bitmap.height * 0.65f), PointF(bitmap.width.toFloat(), bitmap.height * 0.65f))
-                } else null
-
-                val aiBitmap = OverlayDrawer.drawOverlays(
-                    source = bitmap,
-                    faces = faces,
-                    vehicles = emptyList(),
-                    plateBoxes = plateBoxes,
-                    stats = stats,
-                    config = config,
-                    virtualLine = line
-                )
-                aiBitmap
+                analyzeBitmap(bitmap, config)
             }
 
             binding.btnProcess.isEnabled = true
@@ -189,40 +210,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun processVideoPreview(uri: Uri) {
         val config = currentConfig()
-        binding.tvStatus.text = "Đang trích khung hình từ video (≤90s)..."
+        binding.tvStatus.text = "Đang trích khung hình & phân tích video (≤90s)..."
         binding.btnProcess.isEnabled = false
         binding.btnSaveResult.visibility = View.GONE
 
         lifecycleScope.launch {
             val result = withContext(Dispatchers.Default) {
                 val retriever = MediaMetadataRetriever()
-                val firstFrame: Bitmap? = try {
+                val frame: Bitmap? = try {
                     retriever.setDataSource(this@MainActivity, uri)
-                    retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 } finally {
                     retriever.release()
                 }
-
-                if (firstFrame != null) {
-                    val faces = if (config.detectFaces) {
-                        faceAnalyzer.detectFaces(firstFrame, config.classifyAgeGender)
-                    } else emptyList()
-
-                    val stats = FrameStats(personCount = faces.size)
-                    val line = if (config.useVirtualLine) {
-                        Pair(PointF(0f, firstFrame.height * 0.65f), PointF(firstFrame.width.toFloat(), firstFrame.height * 0.65f))
-                    } else null
-
-                    OverlayDrawer.drawOverlays(
-                        source = firstFrame,
-                        faces = faces,
-                        vehicles = emptyList(),
-                        plateBoxes = emptyList(),
-                        stats = stats,
-                        config = config,
-                        virtualLine = line
-                    )
-                } else null
+                if (frame != null) analyzeBitmap(frame, config) else null
             }
 
             binding.btnProcess.isEnabled = true
@@ -243,7 +245,6 @@ class MainActivity : AppCompatActivity() {
             selectedUri?.let { storage.copyRawFromUri(sessionDir, it, isVideoSelected) }
             storage.saveAiBitmap(sessionDir, bitmap)
 
-            // Lưu luôn 1 bản vào Thư viện ảnh (Pictures/SmartVisionAI)
             val filename = "${sessionDir.name}_AI.jpg"
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, filename)
@@ -260,7 +261,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             withContext(Dispatchers.Main) {
-                binding.tvStatus.text = "💾 Đã lưu thành công vào Thư viện (Pictures/SmartVisionAI) & Phiên ${sessionDir.name}"
+                binding.tvStatus.text = "💾 Đã lưu vào Thư viện (Pictures/SmartVisionAI) & Phiên ${sessionDir.name}"
                 Toast.makeText(this@MainActivity, "Đã lưu vào Thư viện ảnh!", Toast.LENGTH_SHORT).show()
             }
         }
@@ -281,6 +282,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         faceAnalyzer.close()
         plateOcrAnalyzer.close()
+        objectDetector.close()
         super.onDestroy()
     }
 }

@@ -72,6 +72,7 @@ dependencies {
     // ML Kit: Khuôn mặt (Tracking) & OCR Biển số xe (Offline)
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mediapipe:tasks-vision:0.10.14")
 
     // TensorFlow Lite + GPU Delegate (tối ưu Snapdragon 8 Elite Gen 5)
     implementation("org.tensorflow:tensorflow-lite:2.16.1")
