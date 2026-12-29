@@ -4,7 +4,6 @@ import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.PointF
-import android.graphics.RectF
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -15,6 +14,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.andy.smartvision.ai.DetectedPlate
 import com.andy.smartvision.ai.FaceAnalyzer
 import com.andy.smartvision.ai.ObjectDetectorHelper
 import com.andy.smartvision.ai.PlateOcrAnalyzer
@@ -43,6 +43,7 @@ class MainActivity : AppCompatActivity() {
     private var isVideoSelected: Boolean = false
     private var lastResultBitmap: Bitmap? = null
     private var lastResultVideoFile: File? = null
+    private var lastDetectedPlates: List<DetectedPlate> = emptyList()
     private var lastSessionDir: File? = null
 
     private val pickImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -51,6 +52,7 @@ class MainActivity : AppCompatActivity() {
             isVideoSelected = false
             lastResultVideoFile = null
             binding.btnSaveResult.visibility = View.GONE
+            binding.ivPlateZoom.visibility = View.GONE
             binding.ivPreview.setImageURI(uri)
             binding.tvStatus.text = "Đã chọn ẢNH. Sẵn sàng phân tích!"
         }
@@ -67,6 +69,7 @@ class MainActivity : AppCompatActivity() {
                 isVideoSelected = true
                 lastResultBitmap = null
                 binding.btnSaveResult.visibility = View.GONE
+                binding.ivPlateZoom.visibility = View.GONE
                 binding.tvStatus.text = "Đã chọn VIDEO (${durationMs / 1000}s). Sẵn sàng tracking từng khung hình!"
             }
         }
@@ -80,7 +83,7 @@ class MainActivity : AppCompatActivity() {
         faceAnalyzer = FaceAnalyzer()
         plateOcrAnalyzer = PlateOcrAnalyzer()
         objectDetector = ObjectDetectorHelper(this)
-        videoProcessor = VideoFrameProcessor(this, faceAnalyzer, objectDetector)
+        videoProcessor = VideoFrameProcessor(this, faceAnalyzer, objectDetector, plateOcrAnalyzer)
         storage = SessionStorage(this)
 
         setupButtons()
@@ -108,11 +111,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnSaveResult.setOnClickListener {
-            val dir = lastSessionDir
-            if (dir == null) {
-                Toast.makeText(this, "Chưa có kết quả để lưu!", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
+            val dir = lastSessionDir ?: return@setOnClickListener
             if (isVideoSelected) {
                 val vidFile = lastResultVideoFile
                 if (vidFile != null && vidFile.exists()) {
@@ -147,75 +146,81 @@ class MainActivity : AppCompatActivity() {
         showWatermark = binding.swWatermark.isChecked
     )
 
-    private suspend fun analyzeBitmap(bitmap: Bitmap, config: ScanConfig): Bitmap {
-        val faces = if (config.detectFaces) {
-            faceAnalyzer.detectFaces(bitmap, config.classifyAgeGender)
-        } else emptyList()
-
-        val objects = if (config.detectVehiclesAndPets) {
-            objectDetector.detect(bitmap, config.detectBrandAndColor)
-        } else emptyList()
-
-        val cars = objects.count { it.label == "Ô tô" }
-        val motorbikes = objects.count { it.label == "Xe máy" }
-        val bicycles = objects.count { it.label == "Xe đạp" }
-        val pets = objects.count { it.label == "Chó" || it.label == "Mèo" }
-        val personsFromObj = objects.count { it.label == "Người" }
-
-        val plateBoxes = mutableListOf<Pair<RectF, String>>()
-        if (config.detectPlatesAndOcr) {
-            val text = plateOcrAnalyzer.readPlateText(bitmap)
-            if (text != "UNKNOWN") {
-                plateBoxes.add(Pair(RectF(20f, 20f, 260f, 80f), text))
-            }
-        }
-
-        val stats = FrameStats(
-            personCount = maxOf(faces.size, personsFromObj),
-            vehicleCount = cars + motorbikes + bicycles,
-            carCount = cars,
-            motorbikeCount = motorbikes,
-            bicycleCount = bicycles,
-            petCount = pets,
-            plateCount = plateBoxes.size
-        )
-
-        val line = if (config.useVirtualLine) {
-            Pair(PointF(0f, bitmap.height * 0.65f), PointF(bitmap.width.toFloat(), bitmap.height * 0.65f))
-        } else null
-
-        return OverlayDrawer.drawOverlays(
-            source = bitmap,
-            faces = faces,
-            vehicles = objects,
-            plateBoxes = plateBoxes,
-            stats = stats,
-            config = config,
-            virtualLine = line
-        )
-    }
-
     private fun processImage(uri: Uri) {
         val config = currentConfig()
-        binding.tvStatus.text = "Đang phân tích ảnh offline (Mặt + Xe + Thú + Màu)..."
+        binding.tvStatus.text = "Đang phân tích ảnh offline (Mặt + Xe + Biển số Zoom)..."
         binding.btnProcess.isEnabled = false
         binding.btnSaveResult.visibility = View.GONE
+        binding.ivPlateZoom.visibility = View.GONE
 
         lifecycleScope.launch {
             val result = withContext(Dispatchers.Default) {
                 val bitmap = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
                     ?: return@withContext null
-                analyzeBitmap(bitmap, config)
+
+                val faces = if (config.detectFaces) {
+                    faceAnalyzer.detectFaces(bitmap, config.classifyAgeGender)
+                } else emptyList()
+
+                val objects = if (config.detectVehiclesAndPets) {
+                    objectDetector.detect(bitmap, config.detectBrandAndColor)
+                } else emptyList()
+
+                val plates = if (config.detectPlatesAndOcr) {
+                    plateOcrAnalyzer.detectPlates(bitmap)
+                } else emptyList()
+
+                val cars = objects.count { it.label == "Ô tô" }
+                val motorbikes = objects.count { it.label == "Xe máy" }
+                val bicycles = objects.count { it.label == "Xe đạp" }
+                val pets = objects.count { it.label == "Chó" || it.label == "Mèo" }
+                val personsFromObj = objects.count { it.label == "Người" }
+
+                val stats = FrameStats(
+                    personCount = maxOf(faces.size, personsFromObj),
+                    vehicleCount = cars + motorbikes + bicycles,
+                    carCount = cars,
+                    motorbikeCount = motorbikes,
+                    bicycleCount = bicycles,
+                    petCount = pets,
+                    plateCount = plates.size
+                )
+
+                val line = if (config.useVirtualLine) {
+                    Pair(PointF(0f, bitmap.height * 0.65f), PointF(bitmap.width.toFloat(), bitmap.height * 0.65f))
+                } else null
+
+                val aiBitmap = OverlayDrawer.drawOverlays(
+                    source = bitmap,
+                    faces = faces,
+                    vehicles = objects,
+                    plateBoxes = plates.map { Pair(it.box, it.text) },
+                    stats = stats,
+                    config = config,
+                    virtualLine = line
+                )
+                Pair(aiBitmap, plates)
             }
 
             binding.btnProcess.isEnabled = true
             if (result != null) {
-                lastResultBitmap = result
+                lastResultBitmap = result.first
+                lastDetectedPlates = result.second
                 lastSessionDir = storage.createSessionDir("IMG")
-                binding.ivPreview.setImageBitmap(result)
-                binding.btnSaveResult.text = "LƯU ẢNH VÀO THƯ VIỆN (SAVE)"
+                binding.ivPreview.setImageBitmap(result.first)
+
+                val bestPlate = result.second.maxByOrNull { it.sharpness }
+                if (bestPlate != null) {
+                    binding.ivPlateZoom.setImageBitmap(bestPlate.zoomedCrop)
+                    binding.ivPlateZoom.visibility = View.VISIBLE
+                    binding.tvStatus.text = "✅ Xong! Đã bắt ${result.second.size} biển số (nét nhất: ${bestPlate.text}). Bấm SAVE để lưu."
+                } else {
+                    binding.ivPlateZoom.visibility = View.GONE
+                    binding.tvStatus.text = "✅ Phân tích xong! Kiểm tra kết quả rồi bấm LƯU ẢNH."
+                }
+
+                binding.btnSaveResult.text = "LƯU ẢNH & BIỂN SỐ ZOOM (SAVE)"
                 binding.btnSaveResult.visibility = View.VISIBLE
-                binding.tvStatus.text = "✅ Phân tích xong! Kiểm tra kết quả rồi bấm LƯU ẢNH."
             } else {
                 binding.tvStatus.text = "Không thể đọc file ảnh đã chọn."
             }
@@ -227,27 +232,36 @@ class MainActivity : AppCompatActivity() {
         binding.tvStatus.text = "Đang tracking từng khung hình video: 0%..."
         binding.btnProcess.isEnabled = false
         binding.btnSaveResult.visibility = View.GONE
+        binding.ivPlateZoom.visibility = View.GONE
 
         lifecycleScope.launch {
             val sessionDir = storage.createSessionDir("VID")
             val outputFile = File(sessionDir, "${sessionDir.name}_AI.mp4")
 
-            val ok = videoProcessor.processVideoToMp4(
+            val (ok, plates) = videoProcessor.processVideoToMp4(
                 uri = uri,
                 outputFile = outputFile,
                 config = config,
                 targetFps = 10
             ) { percent ->
-                binding.tvStatus.text = "Đang tracking từng khung hình & ghép video: $percent%"
+                binding.tvStatus.text = "Đang tracking từng khung hình & bắt biển số: $percent%"
             }
 
             binding.btnProcess.isEnabled = true
             if (ok && outputFile.exists()) {
                 lastSessionDir = sessionDir
                 lastResultVideoFile = outputFile
-                binding.btnSaveResult.text = "LƯU VIDEO (.MP4) VÀO THƯ VIỆN"
+                lastDetectedPlates = plates
+
+                val bestPlate = plates.maxByOrNull { it.sharpness }
+                if (bestPlate != null) {
+                    binding.ivPlateZoom.setImageBitmap(bestPlate.zoomedCrop)
+                    binding.ivPlateZoom.visibility = View.VISIBLE
+                }
+
+                binding.btnSaveResult.text = "LƯU VIDEO (.MP4) & BIỂN SỐ ZOOM"
                 binding.btnSaveResult.visibility = View.VISIBLE
-                binding.tvStatus.text = "✅ Đã ghép xong video tracking (.mp4)! Bấm LƯU VIDEO để xem trong Thư viện."
+                binding.tvStatus.text = "✅ Ghép xong video! Bắt được ${plates.size} biển số zoom. Bấm LƯU để xem."
             } else {
                 binding.tvStatus.text = "❌ Không thể xuất video .mp4. Hãy thử video ngắn hơn."
             }
@@ -258,25 +272,18 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             selectedUri?.let { storage.copyRawFromUri(sessionDir, it, false) }
             storage.saveAiBitmap(sessionDir, bitmap)
-
-            val filename = "${sessionDir.name}_AI.jpg"
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, filename)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SmartVisionAI")
-                }
+            lastDetectedPlates.forEach { p ->
+                storage.savePlateBestShot(sessionDir, p.zoomedCrop, p.text, "AUTO", "AUTO")
             }
-            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            uri?.let {
-                contentResolver.openOutputStream(it)?.use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
-                }
+
+            saveBitmapToGallery(bitmap, "${sessionDir.name}_AI.jpg", "Pictures/SmartVisionAI")
+            lastDetectedPlates.forEach { p ->
+                saveBitmapToGallery(p.zoomedCrop, "${p.text}_ZOOM.jpg", "Pictures/SmartVisionAI/Plates")
             }
 
             withContext(Dispatchers.Main) {
-                binding.tvStatus.text = "💾 Đã lưu ảnh vào Pictures/SmartVisionAI & Phiên ${sessionDir.name}"
-                Toast.makeText(this@MainActivity, "Đã lưu ảnh vào Thư viện!", Toast.LENGTH_SHORT).show()
+                binding.tvStatus.text = "💾 Đã lưu ảnh + ${lastDetectedPlates.size} ảnh zoom biển số vào Pictures/SmartVisionAI"
+                Toast.makeText(this@MainActivity, "Đã lưu ảnh & biển số zoom!", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -298,9 +305,30 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
+            lastDetectedPlates.forEach { p ->
+                storage.savePlateBestShot(sessionDir, p.zoomedCrop, p.text, "AUTO", "AUTO")
+                saveBitmapToGallery(p.zoomedCrop, "${p.text}_ZOOM.jpg", "Pictures/SmartVisionAI/Plates")
+            }
+
             withContext(Dispatchers.Main) {
-                binding.tvStatus.text = "💾 Đã lưu video vào Movies/SmartVisionAI/$filename"
-                Toast.makeText(this@MainActivity, "Đã lưu video (.mp4) vào Thư viện!", Toast.LENGTH_SHORT).show()
+                binding.tvStatus.text = "💾 Đã lưu video vào Movies/SmartVisionAI & ${lastDetectedPlates.size} biển số zoom!"
+                Toast.makeText(this@MainActivity, "Đã lưu video & biển số zoom!", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun saveBitmapToGallery(bitmap: Bitmap, filename: String, relativePath: String) {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, relativePath)
+            }
+        }
+        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        uri?.let {
+            contentResolver.openOutputStream(it)?.use { out ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
             }
         }
     }

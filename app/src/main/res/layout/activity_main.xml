@@ -190,6 +190,8 @@
 
         <!-- Nút Save chỉ hiện sau khi đã phân tích xong -->
         <Button
+        <ImageView android:id="@+id/ivPlateZoom" android:layout_width="match_parent" android:layout_height="120dp" android:layout_marginTop="8dp" android:background="#1A1A1A" android:contentDescription="Ảnh zoom biển số" android:scaleType="fitCenter" android:visibility="gone" />
+
             android:id="@+id/btnSaveResult"
             android:layout_width="match_parent"
             android:layout_height="52dp"

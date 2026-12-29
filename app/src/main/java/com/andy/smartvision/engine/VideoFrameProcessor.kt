@@ -3,15 +3,16 @@ package com.andy.smartvision.engine
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.PointF
-import android.graphics.RectF
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
+import com.andy.smartvision.ai.DetectedPlate
 import com.andy.smartvision.ai.FaceAnalyzer
 import com.andy.smartvision.ai.ObjectDetectorHelper
+import com.andy.smartvision.ai.PlateOcrAnalyzer
 import com.andy.smartvision.model.FrameStats
 import com.andy.smartvision.model.ScanConfig
 import kotlinx.coroutines.Dispatchers
@@ -22,7 +23,8 @@ import java.nio.ByteBuffer
 class VideoFrameProcessor(
     private val context: Context,
     private val faceAnalyzer: FaceAnalyzer,
-    private val objectDetector: ObjectDetectorHelper
+    private val objectDetector: ObjectDetectorHelper,
+    private val plateOcrAnalyzer: PlateOcrAnalyzer
 ) {
     suspend fun processVideoToMp4(
         uri: Uri,
@@ -30,21 +32,21 @@ class VideoFrameProcessor(
         config: ScanConfig,
         targetFps: Int = 10,
         onProgress: (percent: Int) -> Unit
-    ): Boolean = withContext(Dispatchers.Default) {
+    ): Pair<Boolean, List<DetectedPlate>> = withContext(Dispatchers.Default) {
         val retriever = MediaMetadataRetriever()
         var encoder: MediaCodec? = null
         var muxer: MediaMuxer? = null
+        val bestPlates = mutableMapOf<String, DetectedPlate>()
 
         try {
             retriever.setDataSource(context, uri)
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull() ?: return@withContext false
+                ?.toLongOrNull() ?: return@withContext Pair(false, emptyList())
 
             val safeDurationMs = durationMs.coerceAtMost(90_000L)
             val sampleFrame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: return@withContext false
+                ?: return@withContext Pair(false, emptyList())
 
-            // Chuẩn hóa kích thước chẵn (bắt buộc với H.264) & giới hạn cạnh dài 960px để render nhanh, mát máy
             val scale = (960f / maxOf(sampleFrame.width, sampleFrame.height)).coerceAtMost(1f)
             val width = ((sampleFrame.width * scale).toInt() / 2) * 2
             val height = ((sampleFrame.height * scale).toInt() / 2) * 2
@@ -85,6 +87,17 @@ class VideoFrameProcessor(
                     objectDetector.detect(resized, config.detectBrandAndColor)
                 } else emptyList()
 
+                val plates = if (config.detectPlatesAndOcr) {
+                    plateOcrAnalyzer.detectPlates(resized)
+                } else emptyList()
+
+                plates.forEach { p ->
+                    val existing = bestPlates[p.text]
+                    if (existing == null || p.sharpness > existing.sharpness) {
+                        bestPlates[p.text] = p
+                    }
+                }
+
                 val cars = objects.count { it.label == "Ô tô" }
                 val motorbikes = objects.count { it.label == "Xe máy" }
                 val bicycles = objects.count { it.label == "Xe đạp" }
@@ -97,14 +110,15 @@ class VideoFrameProcessor(
                     carCount = cars,
                     motorbikeCount = motorbikes,
                     bicycleCount = bicycles,
-                    petCount = pets
+                    petCount = pets,
+                    plateCount = plates.size
                 )
 
                 val drawn = OverlayDrawer.drawOverlays(
                     source = resized,
                     faces = faces,
                     vehicles = objects,
-                    plateBoxes = emptyList<Pair<RectF, String>>(),
+                    plateBoxes = plates.map { Pair(it.box, it.text) },
                     stats = stats,
                     config = config,
                     virtualLine = virtualLine
@@ -141,9 +155,9 @@ class VideoFrameProcessor(
                 muxerStarted = true
             }
 
-            muxerStarted && trackIndex >= 0
+            Pair(muxerStarted && trackIndex >= 0, bestPlates.values.toList())
         } catch (_: Exception) {
-            false
+            Pair(false, emptyList())
         } finally {
             try { retriever.release() } catch (_: Exception) {}
             try { encoder?.stop(); encoder?.release() } catch (_: Exception) {}
