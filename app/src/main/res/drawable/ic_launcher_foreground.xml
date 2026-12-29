@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Khung quét AI góc trên trái -->
+    <path android:strokeColor="#00E676" android:strokeWidth="4" android:strokeLineCap="round"
+        android:pathData="M28,40 L28,28 L40,28" />
+    <!-- Khung quét AI góc trên phải -->
+    <path android:strokeColor="#00E676" android:strokeWidth="4" android:strokeLineCap="round"
+        android:pathData="M68,28 L80,28 L80,40" />
+    <!-- Khung quét AI góc dưới trái -->
+    <path android:strokeColor="#00E676" android:strokeWidth="4" android:strokeLineCap="round"
+        android:pathData="M28,68 L28,80 L40,80" />
+    <!-- Khung quét AI góc dưới phải -->
+    <path android:strokeColor="#00E676" android:strokeWidth="4" android:strokeLineCap="round"
+        android:pathData="M68,80 L80,80 L80,68" />
+    <!-- Vòng tròn ống kính camera AI -->
+    <path android:strokeColor="#29B6F6" android:strokeWidth="4" android:fillColor="#00000000"
+        android:pathData="M54,36 A18,18 0 1,0 54,72 A18,18 0 1,0 54,36 Z" />
+    <!-- Tâm quét mắt AI -->
+    <path android:fillColor="#00E676"
+        android:pathData="M54,46 A8,8 0 1,0 54,62 A8,8 0 1,0 54,46 Z" />
+</vector>

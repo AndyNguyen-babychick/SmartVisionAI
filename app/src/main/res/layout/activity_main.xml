@@ -3,6 +3,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#121212"
+    android:fitsSystemWindows="true"
     android:padding="16dp">
 
     <LinearLayout
@@ -26,7 +27,6 @@
             android:textColor="#90CAF9"
             android:textSize="13sp" />
 
-        <!-- Hàng nút chọn file -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -50,7 +50,6 @@
                 android:text="Chọn Video (≤90s)" />
         </LinearLayout>
 
-        <!-- Hàng Preset nhanh -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -96,7 +95,6 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <!-- Bảng công tắc On/Off -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -189,6 +187,19 @@
             android:background="#000000"
             android:contentDescription="Xem trước kết quả"
             android:scaleType="fitCenter" />
+
+        <!-- Nút Save chỉ hiện sau khi đã phân tích xong -->
+        <Button
+            android:id="@+id/btnSaveResult"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginTop="12dp"
+            android:layout_marginBottom="24dp"
+            android:backgroundTint="#29B6F6"
+            android:text="LƯU KẾT QUẢ VÀO THƯ VIỆN (SAVE)"
+            android:textColor="#000000"
+            android:textStyle="bold"
+            android:visibility="gone" />
 
     </LinearLayout>
 </ScrollView>

@@ -1,11 +1,17 @@
 package com.andy.smartvision.ui
 
+import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.PointF
+import android.graphics.RectF
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
+import android.view.View
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -20,6 +26,7 @@ import com.andy.smartvision.util.SessionStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
@@ -30,11 +37,14 @@ class MainActivity : AppCompatActivity() {
 
     private var selectedUri: Uri? = null
     private var isVideoSelected: Boolean = false
+    private var lastResultBitmap: Bitmap? = null
+    private var lastSessionDir: File? = null
 
     private val pickImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             selectedUri = uri
             isVideoSelected = false
+            binding.btnSaveResult.visibility = View.GONE
             binding.ivPreview.setImageURI(uri)
             binding.tvStatus.text = "Đã chọn ẢNH. Sẵn sàng phân tích!"
         }
@@ -45,10 +55,11 @@ class MainActivity : AppCompatActivity() {
             val durationMs = getVideoDurationMs(uri)
             if (durationMs > 90_000L) {
                 selectedUri = null
-                binding.tvStatus.text = "Lỗi: Video dài ${durationMs / 1000}s (vượt quá giới hạn 90 giây). Vui lòng chọn video ≤ 90s."
+                binding.tvStatus.text = "Lỗi: Video dài ${durationMs / 1000}s (vượt quá 90 giây). Vui lòng chọn video ≤ 90s."
             } else {
                 selectedUri = uri
                 isVideoSelected = true
+                binding.btnSaveResult.visibility = View.GONE
                 binding.tvStatus.text = "Đã chọn VIDEO (${durationMs / 1000}s). Sẵn sàng phân tích!"
             }
         }
@@ -86,6 +97,16 @@ class MainActivity : AppCompatActivity() {
                 processImage(uri)
             }
         }
+
+        binding.btnSaveResult.setOnClickListener {
+            val bmp = lastResultBitmap
+            val dir = lastSessionDir
+            if (bmp == null || dir == null) {
+                Toast.makeText(this, "Chưa có kết quả để lưu!", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            saveConfirmedResult(bmp, dir)
+        }
     }
 
     private fun applyPreset(preset: ScanPreset) {
@@ -114,12 +135,10 @@ class MainActivity : AppCompatActivity() {
         val config = currentConfig()
         binding.tvStatus.text = "Đang phân tích ảnh offline..."
         binding.btnProcess.isEnabled = false
+        binding.btnSaveResult.visibility = View.GONE
 
         lifecycleScope.launch {
             val result = withContext(Dispatchers.Default) {
-                val sessionDir = storage.createSessionDir("IMG")
-                storage.copyRawFromUri(sessionDir, uri, isVideo = false)
-
                 val bitmap = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
                     ?: return@withContext null
 
@@ -127,7 +146,18 @@ class MainActivity : AppCompatActivity() {
                     faceAnalyzer.detectFaces(bitmap, config.classifyAgeGender)
                 } else emptyList()
 
-                val stats = FrameStats(personCount = faces.size)
+                val plateBoxes = mutableListOf<Pair<RectF, String>>()
+                if (config.detectPlatesAndOcr) {
+                    val text = plateOcrAnalyzer.readPlateText(bitmap)
+                    if (text != "UNKNOWN") {
+                        plateBoxes.add(Pair(RectF(20f, 20f, 220f, 80f), text))
+                    }
+                }
+
+                val stats = FrameStats(
+                    personCount = faces.size,
+                    plateCount = plateBoxes.size
+                )
                 val line = if (config.useVirtualLine) {
                     Pair(PointF(0f, bitmap.height * 0.65f), PointF(bitmap.width.toFloat(), bitmap.height * 0.65f))
                 } else null
@@ -136,19 +166,21 @@ class MainActivity : AppCompatActivity() {
                     source = bitmap,
                     faces = faces,
                     vehicles = emptyList(),
-                    plateBoxes = emptyList(),
+                    plateBoxes = plateBoxes,
                     stats = stats,
                     config = config,
                     virtualLine = line
                 )
-                storage.saveAiBitmap(sessionDir, aiBitmap)
-                Pair(aiBitmap, sessionDir.name)
+                aiBitmap
             }
 
             binding.btnProcess.isEnabled = true
             if (result != null) {
-                binding.ivPreview.setImageBitmap(result.first)
-                binding.tvStatus.text = "✅ Hoàn tất! Đã lưu RAW + AI vào thư mục:\n${result.second}"
+                lastResultBitmap = result
+                lastSessionDir = storage.createSessionDir("IMG")
+                binding.ivPreview.setImageBitmap(result)
+                binding.btnSaveResult.visibility = View.VISIBLE
+                binding.tvStatus.text = "✅ Phân tích xong! Kiểm tra kết quả rồi bấm LƯU KẾT QUẢ (SAVE)."
             } else {
                 binding.tvStatus.text = "Không thể đọc file ảnh đã chọn."
             }
@@ -157,14 +189,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun processVideoPreview(uri: Uri) {
         val config = currentConfig()
-        binding.tvStatus.text = "Đang trích khung hình & tạo phiên Video (≤90s)..."
+        binding.tvStatus.text = "Đang trích khung hình từ video (≤90s)..."
         binding.btnProcess.isEnabled = false
+        binding.btnSaveResult.visibility = View.GONE
 
         lifecycleScope.launch {
             val result = withContext(Dispatchers.Default) {
-                val sessionDir = storage.createSessionDir("VID")
-                storage.copyRawFromUri(sessionDir, uri, isVideo = true)
-
                 val retriever = MediaMetadataRetriever()
                 val firstFrame: Bitmap? = try {
                     retriever.setDataSource(this@MainActivity, uri)
@@ -183,7 +213,7 @@ class MainActivity : AppCompatActivity() {
                         Pair(PointF(0f, firstFrame.height * 0.65f), PointF(firstFrame.width.toFloat(), firstFrame.height * 0.65f))
                     } else null
 
-                    val aiBitmap = OverlayDrawer.drawOverlays(
+                    OverlayDrawer.drawOverlays(
                         source = firstFrame,
                         faces = faces,
                         vehicles = emptyList(),
@@ -192,17 +222,46 @@ class MainActivity : AppCompatActivity() {
                         config = config,
                         virtualLine = line
                     )
-                    storage.saveAiBitmap(sessionDir, aiBitmap)
-                    Pair(aiBitmap, sessionDir.name)
                 } else null
             }
 
             binding.btnProcess.isEnabled = true
             if (result != null) {
-                binding.ivPreview.setImageBitmap(result.first)
-                binding.tvStatus.text = "✅ Đã lưu Video RAW + Ảnh AI xem trước vào:\n${result.second}"
+                lastResultBitmap = result
+                lastSessionDir = storage.createSessionDir("VID")
+                binding.ivPreview.setImageBitmap(result)
+                binding.btnSaveResult.visibility = View.VISIBLE
+                binding.tvStatus.text = "✅ Xem trước xong! Kiểm tra rồi bấm LƯU KẾT QUẢ (SAVE)."
             } else {
                 binding.tvStatus.text = "Không thể đọc khung hình từ video."
+            }
+        }
+    }
+
+    private fun saveConfirmedResult(bitmap: Bitmap, sessionDir: File) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            selectedUri?.let { storage.copyRawFromUri(sessionDir, it, isVideoSelected) }
+            storage.saveAiBitmap(sessionDir, bitmap)
+
+            // Lưu luôn 1 bản vào Thư viện ảnh (Pictures/SmartVisionAI)
+            val filename = "${sessionDir.name}_AI.jpg"
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SmartVisionAI")
+                }
+            }
+            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            uri?.let {
+                contentResolver.openOutputStream(it)?.use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                }
+            }
+
+            withContext(Dispatchers.Main) {
+                binding.tvStatus.text = "💾 Đã lưu thành công vào Thư viện (Pictures/SmartVisionAI) & Phiên ${sessionDir.name}"
+                Toast.makeText(this@MainActivity, "Đã lưu vào Thư viện ảnh!", Toast.LENGTH_SHORT).show()
             }
         }
     }
