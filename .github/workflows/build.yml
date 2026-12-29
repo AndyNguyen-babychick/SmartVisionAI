@@ -22,9 +22,10 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          echo "$KEYSTORE_BASE64" | base64 --decode > smartvision.keystore
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > smartvision.keystore
+          ls -lh smartvision.keystore
 
-      - name: Build Release APK (Preserve Data & No Error -7)
+      - name: Build Release APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -32,7 +33,6 @@ jobs:
           VERSION_CODE: ${{ github.run_number }}
           VERSION_NAME: "1.0.${{ github.run_number }}"
         run: |
-          chmod +x gradlew || true
           gradle assembleRelease --no-daemon
 
       - name: Upload APK Artifact
