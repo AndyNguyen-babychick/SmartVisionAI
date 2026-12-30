@@ -41,6 +41,10 @@ class VideoFrameProcessor(
             retriever.setDataSource(context, uri)
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull() ?: return@withContext Pair(false, emptyList())
+            val gpsFromMetadata = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            var lastGpsFromText: String? = null
 
             val safeDurationMs = durationMs.coerceAtMost(90_000L)
             val sampleFrame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
@@ -92,7 +96,11 @@ class VideoFrameProcessor(
 
                 val faces = if (config.detectFaces) faceAnalyzer.detectFaces(resized, false) else emptyList()
                 val objects = if (config.detectVehiclesAndPets) objectDetector.detect(resized, config.detectBrandAndColor) else emptyList()
-                val plates = if (config.detectPlatesAndOcr) plateOcrAnalyzer.detectPlates(resized) else emptyList()
+                val ocrResult = if (config.detectPlatesAndOcr) plateOcrAnalyzer.analyzePlates(resized) else null
+                val plates = ocrResult?.plates ?: emptyList()
+                if (!ocrResult?.gpsFromText.isNullOrBlank()) {
+                    lastGpsFromText = ocrResult?.gpsFromText
+                }
 
                 plates.forEach { p ->
                     val existing = bestPlates[p.text]
@@ -123,7 +131,8 @@ class VideoFrameProcessor(
                     vehicles = objects,
                     plates = plates,
                     stats = stats,
-                    config = config
+                    config = config,
+                    gpsText = gpsFromMetadata ?: lastGpsFromText
                 )
 
                 // Chỉ recycle các crop không được giữ trong bestPlates SAU KHI đã vẽ xong overlay

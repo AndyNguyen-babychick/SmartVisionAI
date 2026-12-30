@@ -11,11 +11,11 @@ object ColorDetector {
         val right = box.right.coerceIn(left + 1, frame.width)
         val bottom = box.bottom.coerceIn(top + 1, frame.height)
 
-        // Lấy vùng giữa thân xe (bỏ viền bánh xe/kính/nền đường)
+        // Lấy vùng giữa thân xe (x: 25%..75%, y: 42%..78%), né kính chắn gió, bánh xe và nền đường
         val cx1 = left + ((right - left) * 0.25f).toInt()
         val cx2 = left + ((right - left) * 0.75f).toInt()
-        val cy1 = top + ((bottom - top) * 0.35f).toInt()
-        val cy2 = top + ((bottom - top) * 0.75f).toInt()
+        val cy1 = top + ((bottom - top) * 0.42f).toInt()
+        val cy2 = top + ((bottom - top) * 0.78f).toInt()
 
         val counts = mutableMapOf<String, Int>()
         val hsv = FloatArray(3)
@@ -28,6 +28,11 @@ object ColorDetector {
             while (x < cx2) {
                 val pixel = frame.getPixel(x, y)
                 Color.colorToHSV(pixel, hsv)
+                // Bỏ qua pixel chói lóa / phản chiếu kính
+                if (hsv[2] > 0.96f && hsv[1] < 0.08f) {
+                    x += stepX
+                    continue
+                }
                 val name = classifyHsv(hsv[0], hsv[1], hsv[2])
                 counts[name] = (counts[name] ?: 0) + 1
                 x += stepX
@@ -38,9 +43,9 @@ object ColorDetector {
     }
 
     private fun classifyHsv(h: Float, s: Float, v: Float): String = when {
-        v < 0.22f -> "Den"
-        s < 0.18f && v > 0.75f -> "Trang"
-        s < 0.20f -> "XamBac"
+        v < 0.28f -> "Den"
+        s < 0.16f && v >= 0.58f -> "Trang"
+        s < 0.18f -> "XamBac"
         h < 15f || h >= 340f -> "Do"
         h < 40f -> "Cam"
         h < 68f -> "Vang"

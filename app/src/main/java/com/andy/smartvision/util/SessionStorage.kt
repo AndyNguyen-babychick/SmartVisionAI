@@ -49,10 +49,15 @@ class SessionStorage(private val context: Context) {
     ): File {
         val platesDir = File(sessionDir, "plates").apply { mkdirs() }
         val p = BestShotScorer.sanitizeForFilename(plateOcr)
-        val b = BestShotScorer.sanitizeForFilename(brandName)
         val c = BestShotScorer.sanitizeForFilename(colorName)
         val t = SimpleDateFormat("HHmmss", Locale.getDefault()).format(Date())
-        val file = File(platesDir, "${p}_${b}_${c}_$t.jpg")
+        val nameParts = buildList {
+            add(p)
+            if (brandName.isNotBlank()) add(BestShotScorer.sanitizeForFilename(brandName))
+            add(c)
+            add(t)
+        }
+        val file = File(platesDir, "${nameParts.joinToString("_")}.jpg")
         FileOutputStream(file).use { out ->
             crop.compress(Bitmap.CompressFormat.JPEG, 95, out)
         }

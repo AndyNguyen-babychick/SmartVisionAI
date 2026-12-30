@@ -8,8 +8,18 @@ import com.andy.smartvision.model.ScanConfig
 import com.andy.smartvision.model.VehiclePetItem
 import java.text.SimpleDateFormat
 import java.util.*
+import kotlin.math.hypot
 
 object OverlayDrawer {
+    private val platePalette = intArrayOf(
+        Color.parseColor("#FFEA00"),
+        Color.parseColor("#FF5252"),
+        Color.parseColor("#00E676"),
+        Color.parseColor("#E040FB"),
+        Color.parseColor("#FF9100"),
+        Color.parseColor("#18FFFF")
+    )
+
     private val facePaint = Paint().apply {
         color = Color.parseColor("#00E676")
         style = Paint.Style.STROKE
@@ -22,8 +32,18 @@ object OverlayDrawer {
         isAntiAlias = true
     }
 
-    private val borderPaint = Paint().apply {
-        color = Color.parseColor("#FFEA00")
+    private val platePaint = Paint().apply {
+        style = Paint.Style.STROKE
+        isAntiAlias = true
+    }
+
+    private val dotFillPaint = Paint().apply {
+        style = Paint.Style.FILL
+        isAntiAlias = true
+    }
+
+    private val dotStrokePaint = Paint().apply {
+        color = Color.BLACK
         style = Paint.Style.STROKE
         isAntiAlias = true
     }
@@ -39,66 +59,127 @@ object OverlayDrawer {
         isAntiAlias = true
     }
 
+    private data class PlateMatch(
+        val plate: DetectedPlate,
+        val color: Int,
+        val vehicleIndex: Int?
+    )
+
     fun drawOverlays(
         source: Bitmap,
         faces: List<FaceTrackItem>,
         vehicles: List<VehiclePetItem>,
         plates: List<DetectedPlate>,
         stats: FrameStats,
-        config: ScanConfig
+        config: ScanConfig,
+        gpsText: String? = null
     ): Bitmap {
         val output = source.copy(Bitmap.Config.ARGB_8888, true)
         val canvas = Canvas(output)
-        // Scale linh hoạt theo chiều rộng thực tế để ảnh nhỏ không bị chữ khổng lồ che kín xe
         val scale = (source.width / 1080f).coerceIn(0.32f, 1.5f)
 
-        facePaint.strokeWidth = (3.5f * scale).coerceAtLeast(1.5f)
-        vehiclePaint.strokeWidth = (3.5f * scale).coerceAtLeast(1.5f)
-        borderPaint.strokeWidth = (3f * scale).coerceAtLeast(1.5f)
-        textPaint.textSize = (24f * scale).coerceAtLeast(11f)
+        facePaint.strokeWidth = (2.0f * scale).coerceAtLeast(1.2f)
+        vehiclePaint.strokeWidth = (3.0f * scale).coerceAtLeast(1.5f)
+        platePaint.strokeWidth = (3.0f * scale).coerceAtLeast(1.5f)
+        dotStrokePaint.strokeWidth = (1.8f * scale).coerceAtLeast(1.0f)
+        textPaint.textSize = (22f * scale).coerceAtLeast(10f)
 
-        // 1. Người: chỉ đóng khung khuôn mặt / phần đầu gọn gàng
-        if (config.detectFaces) {
-            faces.forEachIndexed { idx, face ->
-                canvas.drawRect(face.box, facePaint)
-                drawLabel(canvas, "#${idx + 1}", face.box.left, face.box.top - 4f * scale, Color.parseColor("#00E676"), Color.BLACK)
+        // Gán màu riêng cho từng biển số & ghép vào xe theo quy tắc diện tích nhỏ nhất -> tâm gần nhất
+        val plateMatches = if (config.detectPlatesAndOcr) {
+            plates.mapIndexed { idx, plate ->
+                val color = platePalette[idx % platePalette.size]
+                val matchedIdx = if (config.detectVehiclesAndPets) {
+                    findBestVehicleIndex(plate.box, vehicles)
+                } else {
+                    null
+                }
+                PlateMatch(plate, color, matchedIdx)
             }
+        } else {
+            emptyList()
+        }
+        val matchesByVehicle = plateMatches.filter { it.vehicleIndex != null }
+            .groupBy { it.vehicleIndex!! }
+
+        // 1. Người: thu gọn padding & viền mảnh quanh khuôn mặt / phần đầu
+        if (config.detectFaces) {
+            val oldSize = textPaint.textSize
+            textPaint.textSize = (18f * scale).coerceAtLeast(9f)
+            faces.forEachIndexed { idx, face ->
+                val insetX = face.box.width() * 0.06f
+                val insetY = face.box.height() * 0.06f
+                val compactBox = RectF(
+                    face.box.left + insetX,
+                    face.box.top + insetY,
+                    face.box.right - insetX,
+                    face.box.bottom - insetY
+                )
+                if (compactBox.width() > 2f && compactBox.height() > 2f) {
+                    canvas.drawRect(compactBox, facePaint)
+                    drawLabel(canvas, "#${idx + 1}", compactBox.left, compactBox.top - 3f * scale, Color.parseColor("#00E676"), Color.BLACK)
+                }
+            }
+            textPaint.textSize = oldSize
         }
 
-        // 2. Phương tiện: nhãn gọn hơn, chỉ hiện loại xe + màu xe (nếu bật)
+        // 2. Phương tiện: chấm màu khớp khung biển số & nhãn góc trên bên phải (<Màu xe> • <Biển số>)
         if (config.detectVehiclesAndPets) {
-            vehicles.forEach { item ->
+            val dotRadius = (7.5f * scale).coerceAtLeast(4f)
+            vehicles.forEachIndexed { idx, item ->
                 canvas.drawRect(item.box, vehiclePaint)
-                val info = buildString {
-                    append("${item.label} #${item.trackingId}")
-                    if (config.detectBrandAndColor && !item.colorName.isNullOrEmpty()) {
-                        append(" • ${item.colorName}")
+                val linkedMatches = matchesByVehicle[idx].orEmpty()
+                val primaryMatch = linkedMatches.firstOrNull()
+
+                val baseLabel = "${item.label} #${item.trackingId}"
+                drawLabel(canvas, baseLabel, item.box.left, item.box.top - 4f * scale, Color.parseColor("#29B6F6"), Color.BLACK)
+
+                // Nhãn góc trên bên phải khung xe: <Màu xe> • <Biển số>
+                val topRightParts = buildList {
+                    if (config.detectBrandAndColor && !item.colorName.isNullOrBlank()) {
+                        add(item.colorName)
+                    }
+                    if (primaryMatch != null) {
+                        add(primaryMatch.plate.text)
                     }
                 }
-                drawLabel(canvas, info, item.box.left, item.box.top - 4f * scale, Color.parseColor("#29B6F6"), Color.BLACK)
+                if (topRightParts.isNotEmpty()) {
+                    val rightLabel = topRightParts.joinToString(" • ")
+                    val badgeBg = primaryMatch?.color ?: Color.parseColor("#29B6F6")
+                    val tw = textPaint.measureText(rightLabel) + 10f
+                    val rightX = (item.box.right - tw).coerceIn(4f, (source.width - tw - 4f).coerceAtLeast(4f))
+                    drawLabel(canvas, rightLabel, rightX, item.box.top - 4f * scale, badgeBg, Color.BLACK)
+                }
+
+                // Chấm tròn màu liên kết trực quan với màu khung biển số
+                linkedMatches.forEachIndexed { mIdx, match ->
+                    val dotCx = (item.box.left + dotRadius + 6f * scale + mIdx * (dotRadius * 2.4f))
+                        .coerceIn(dotRadius + 2f, source.width - dotRadius - 2f)
+                    val dotCy = (item.box.top + dotRadius + 6f * scale)
+                        .coerceIn(dotRadius + 2f, source.height - dotRadius - 2f)
+                    dotFillPaint.color = match.color
+                    canvas.drawCircle(dotCx, dotCy, dotRadius, dotFillPaint)
+                    canvas.drawCircle(dotCx, dotCy, dotRadius, dotStrokePaint)
+                }
             }
         }
 
-        // 3. Nhận diện số xe: KHÔNG đóng khung đè lên biển số, vẽ ảnh zoom to ngay gần phương tiện
+        // 3. Nhận diện số xe: đóng khung trực tiếp trên biển số bằng màu riêng
         if (config.detectPlatesAndOcr) {
-            val targetW = (source.width * 0.22f).toInt().coerceIn(90, 260)
-            plates.forEach { plate ->
-                val aspect = plate.zoomedCrop.height.toFloat() / plate.zoomedCrop.width.coerceAtLeast(1)
-                val targetH = (targetW * aspect).toInt().coerceIn(36, 130)
-
-                val cx = plate.box.centerX()
-                val drawLeft = (cx - targetW / 2f).coerceIn(4f, (source.width - targetW - 4f).coerceAtLeast(4f))
-                val drawTop = (plate.box.top - targetH - textPaint.textSize - 14f * scale)
-                    .coerceIn(4f, (source.height - targetH - 4f).coerceAtLeast(4f))
-
-                val destRect = RectF(drawLeft, drawTop, drawLeft + targetW, drawTop + targetH)
-                canvas.drawBitmap(plate.zoomedCrop, null, destRect, null)
-                canvas.drawRect(destRect, borderPaint)
-                drawLabel(canvas, plate.text, drawLeft, drawTop - 2f * scale, Color.parseColor("#FFEA00"), Color.BLACK)
+            plateMatches.forEach { match ->
+                platePaint.color = match.color
+                canvas.drawRect(match.plate.box, platePaint)
+                drawLabel(
+                    canvas,
+                    match.plate.text,
+                    match.plate.box.left,
+                    match.plate.box.top - 3f * scale,
+                    match.color,
+                    Color.BLACK
+                )
             }
         }
 
-        // 4. Bảng thông số góc trên (đã bỏ NL/TE/Nam/Nữ và bỏ vạch đếm ảo)
+        // 4. Bảng thông số góc trên trái
         if (config.showWatermark) {
             val lines = mutableListOf<String>()
             if (config.detectFaces) lines.add("Người: ${stats.personCount}")
@@ -120,7 +201,63 @@ object OverlayDrawer {
             }
         }
 
+        // 5. Tọa độ GPS góc dưới bên phải (nếu không có thì hiện "null")
+        val displayGps = gpsText?.takeIf { it.isNotBlank() } ?: "null"
+        val gpsLabel = "GPS: $displayGps"
+        val oldSize = textPaint.textSize
+        textPaint.textSize = (18f * scale).coerceAtLeast(10f)
+        val pad = (10f * scale).coerceAtLeast(5f)
+        val tw = textPaint.measureText(gpsLabel)
+        val th = textPaint.textSize
+        val boxLeft = (source.width - tw - pad * 3f).coerceAtLeast(4f)
+        val boxTop = (source.height - th - pad * 2.4f).coerceAtLeast(4f)
+        val gpsRect = RectF(boxLeft, boxTop, source.width - pad, source.height - pad)
+        val oldBg = textBgPaint.color
+        textBgPaint.color = Color.argb(185, 0, 0, 0)
+        canvas.drawRoundRect(gpsRect, 6f * scale, 6f * scale, textBgPaint)
+        textPaint.color = Color.WHITE
+        canvas.drawText(gpsLabel, boxLeft + pad, gpsRect.bottom - pad * 0.65f, textPaint)
+        textBgPaint.color = oldBg
+        textPaint.textSize = oldSize
+
         return output
+    }
+
+    /**
+     * Ghép biển số vào xe: ưu tiên xe chứa trọn plate.box có diện tích nhỏ nhất;
+     * nếu hòa hoặc không chứa trọn thì chọn xe có tâm gần plate.box nhất (trong vùng mở rộng).
+     */
+    private fun findBestVehicleIndex(plateBox: RectF, vehicles: List<VehiclePetItem>): Int? {
+        if (vehicles.isEmpty()) return null
+        val pcx = plateBox.centerX()
+        val pcy = plateBox.centerY()
+
+        val containing = vehicles.mapIndexedNotNull { idx, v ->
+            if (v.box.contains(plateBox)) {
+                val area = v.box.width() * v.box.height()
+                val dist = hypot(pcx - v.box.centerX(), pcy - v.box.centerY())
+                Triple(idx, area, dist)
+            } else {
+                null
+            }
+        }
+        if (containing.isNotEmpty()) {
+            return containing.minWith(compareBy({ it.second }, { it.third })).first
+        }
+
+        val centerInside = vehicles.mapIndexedNotNull { idx, v ->
+            val marginX = v.box.width() * 0.10f
+            val marginY = v.box.height() * 0.10f
+            val expanded = RectF(v.box.left - marginX, v.box.top - marginY, v.box.right + marginX, v.box.bottom + marginY)
+            if (expanded.contains(pcx, pcy)) {
+                val area = v.box.width() * v.box.height()
+                val dist = hypot(pcx - v.box.centerX(), pcy - v.box.centerY())
+                Triple(idx, area, dist)
+            } else {
+                null
+            }
+        }
+        return centerInside.minWithOrNull(compareBy({ it.second }, { it.third }))?.first
     }
 
     private fun drawLabel(
