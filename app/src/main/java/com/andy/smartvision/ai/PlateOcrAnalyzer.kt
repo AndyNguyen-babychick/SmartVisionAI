@@ -1,9 +1,15 @@
 package com.andy.smartvision.ai
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -24,64 +30,298 @@ data class PlateOcrResult(
 class PlateOcrAnalyzer {
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-    private data class TextCandidate(val rawText: String, val text: String, val box: Rect)
+    private data class TextCandidate(val rawText: String, val text: String, val box: RectF)
 
     suspend fun detectPlates(bitmap: Bitmap): List<DetectedPlate> =
         analyzePlates(bitmap).plates
 
-    suspend fun analyzePlates(bitmap: Bitmap): PlateOcrResult = suspendCancellableCoroutine { cont ->
-        val image = InputImage.fromBitmap(bitmap, 0)
-        recognizer.process(image)
-            .addOnSuccessListener { visionText ->
-                // 1. Trích xuất GPS watermark từ text gốc TRƯỚC khi normalize (giữ nguyên °, ', ")
-                val gpsFromText = extractGpsFromRawText(visionText.text)
+    suspend fun analyzePlates(
+        bitmap: Bitmap,
+        carBoxes: List<RectF> = emptyList(),
+        enableRotationFallback: Boolean = false
+    ): PlateOcrResult {
+        // Lượt 1: quét toàn ảnh để lấy gpsFromText và bắt biển số ngay cả khi tắt swVehicles
+        val fullText = recognizeText(bitmap)
+        val gpsFromText = fullText?.let { extractGpsFromRawText(it.text) }
+        val results = mutableListOf<DetectedPlate>()
 
-                val rawItems = mutableListOf<TextCandidate>()
-                for (block in visionText.textBlocks) {
-                    val lines = block.lines
-                    if (lines.isNotEmpty()) {
-                        for (line in lines) {
-                            val rect = line.boundingBox ?: continue
-                            val raw = line.text.trim()
-                            // Lọc GPS & số điện thoại trên text gốc TRƯỚC normalize
-                            if (isGpsOrPhoneRaw(raw)) continue
-                            val clean = normalizeText(raw)
-                            if (clean.isNotEmpty()) rawItems.add(TextCandidate(raw, clean, Rect(rect)))
+        if (fullText != null) {
+            results.addAll(extractPlatesFromVisionText(bitmap, fullText, null))
+        }
+
+        // Lượt 2: OCR 2 lớp cho từng ô tô chưa có biển số rõ
+        val carsMissingPlate = carBoxes.filter { carBox ->
+            results.none { plate -> carBox.contains(plate.box.centerX(), plate.box.centerY()) }
+        }
+
+        for (carBox in carsMissingPlate) {
+            val found = detectPlateInCarBox(bitmap, carBox, enableRotationFallback)
+            results.addAll(found)
+        }
+
+        return PlateOcrResult(
+            plates = deduplicatePlates(results),
+            gpsFromText = gpsFromText
+        )
+    }
+
+    private suspend fun detectPlateInCarBox(
+        source: Bitmap,
+        carBox: RectF,
+        enableRotationFallback: Boolean
+    ): List<DetectedPlate> {
+        val left = (carBox.left + carBox.width() * 0.05f).toInt().coerceIn(0, source.width - 1)
+        val top = (carBox.top + carBox.height() * 0.45f).toInt().coerceIn(0, source.height - 1)
+        val right = (carBox.right - carBox.width() * 0.05f).toInt().coerceIn(left + 1, source.width)
+        val bottom = carBox.bottom.toInt().coerceIn(top + 1, source.height)
+        val cropW = right - left
+        val cropH = bottom - top
+        if (cropW < 20 || cropH < 16) return emptyList()
+
+        val rawCrop = try {
+            Bitmap.createBitmap(source, left, top, cropW, cropH)
+        } catch (_: Exception) {
+            return emptyList()
+        }
+
+        val targetW = when {
+            cropW < 480 -> 480
+            cropW > 640 -> cropW
+            else -> cropW
+        }
+        val scale = targetW.toFloat() / cropW.toFloat()
+        val scaledH = (cropH * scale).toInt().coerceAtLeast(1)
+        val upscaled = if (scale > 1.01f) {
+            Bitmap.createScaledBitmap(rawCrop, targetW, scaledH, true)
+        } else {
+            rawCrop
+        }
+        val enhanced = toGrayscaleHighContrast(upscaled)
+
+        try {
+            // Map từ tọa độ ảnh enhanced -> tọa độ ảnh gốc
+            val enhancedToSource = Matrix().apply {
+                postScale(1f / scale, 1f / scale)
+                postTranslate(left.toFloat(), top.toFloat())
+            }
+
+            // Quét thẳng 0° trước
+            val straightText = recognizeText(enhanced)
+            if (straightText != null) {
+                val straightPlates = extractPlatesFromVisionText(source, straightText, enhancedToSource)
+                if (straightPlates.isNotEmpty()) return straightPlates
+            }
+
+            // Quét bù góc nghiêng ±20° (ưu tiên ảnh tĩnh)
+            if (enableRotationFallback) {
+                for (angle in floatArrayOf(-20f, 20f)) {
+                    val rotMatrix = Matrix().apply { postRotate(angle) }
+                    val rotated = try {
+                        Bitmap.createBitmap(enhanced, 0, 0, enhanced.width, enhanced.height, rotMatrix, true)
+                    } catch (_: Exception) {
+                        continue
+                    }
+
+                    // Tính inverseMatrix chính xác từ enhanced -> rotated để map ngược về enhanced rồi về source
+                    val offsetMatrix = Matrix().apply {
+                        postRotate(angle)
+                        val mappedBounds = RectF(0f, 0f, enhanced.width.toFloat(), enhanced.height.toFloat())
+                        mapRect(mappedBounds)
+                        postTranslate(-mappedBounds.left, -mappedBounds.top)
+                    }
+                    val rotatedToEnhanced = Matrix()
+                    val hasInverse = offsetMatrix.invert(rotatedToEnhanced)
+
+                    try {
+                        if (!hasInverse) continue
+                        val rotText = recognizeText(rotated) ?: continue
+                        val fullBackMatrix = Matrix(rotatedToEnhanced).apply {
+                            postConcat(enhancedToSource)
                         }
-                    } else {
-                        val rect = block.boundingBox ?: continue
-                        val raw = block.text.trim()
-                        if (isGpsOrPhoneRaw(raw)) continue
-                        val clean = normalizeText(raw)
-                        if (clean.isNotEmpty()) rawItems.add(TextCandidate(raw, clean, Rect(rect)))
+                        val rotPlates = extractPlatesFromVisionText(source, rotText, fullBackMatrix)
+                        if (rotPlates.isNotEmpty()) return rotPlates
+                    } finally {
+                        if (rotated !== enhanced && !rotated.isRecycled) rotated.recycle()
                     }
                 }
+            }
+            return emptyList()
+        } finally {
+            if (enhanced !== upscaled && !enhanced.isRecycled) enhanced.recycle()
+            if (upscaled !== rawCrop && !upscaled.isRecycled) upscaled.recycle()
+            if (!rawCrop.isRecycled) rawCrop.recycle()
+        }
+    }
 
-                // 2. Gom nhóm các dòng / block gần nhau theo trục dọc và chồng lấn trục X (biển số 2 dòng)
-                val grouped = mergeVerticalCandidates(rawItems)
-                val results = mutableListOf<DetectedPlate>()
+    private fun toGrayscaleHighContrast(src: Bitmap): Bitmap {
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val saturation = ColorMatrix().apply { setSaturation(0f) }
+        val contrastVal = 1.35f
+        val translate = (-0.5f * contrastVal + 0.5f) * 255f
+        val contrast = ColorMatrix(
+            floatArrayOf(
+                contrastVal, 0f, 0f, 0f, translate,
+                0f, contrastVal, 0f, 0f, translate,
+                0f, 0f, contrastVal, 0f, translate,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        saturation.postConcat(contrast)
+        val paint = Paint().apply {
+            colorFilter = ColorMatrixColorFilter(saturation)
+        }
+        canvas.drawBitmap(src, 0f, 0f, paint)
+        return out
+    }
 
-                for (candidate in grouped) {
-                    if (isGpsOrPhoneRaw(candidate.rawText)) continue
-                    if (!looksLikePlate(candidate.text)) continue
+    private suspend fun recognizeText(bitmap: Bitmap): Text? = suspendCancellableCoroutine { cont ->
+        val image = InputImage.fromBitmap(bitmap, 0)
+        recognizer.process(image)
+            .addOnSuccessListener { cont.resume(it) }
+            .addOnFailureListener { cont.resume(null) }
+    }
 
-                    val crop = cropAndZoom(bitmap, candidate.box, targetMinWidth = 360) ?: continue
-                    val score = BestShotScorer.scoreSharpness(crop)
-
-                    results.add(
-                        DetectedPlate(
-                            box = RectF(candidate.box),
-                            text = candidate.text,
-                            zoomedCrop = crop,
-                            sharpness = score
-                        )
-                    )
+    private fun extractPlatesFromVisionText(
+        source: Bitmap,
+        visionText: Text,
+        toSourceMatrix: Matrix?
+    ): List<DetectedPlate> {
+        val rawItems = mutableListOf<TextCandidate>()
+        for (block in visionText.textBlocks) {
+            val lines = block.lines
+            if (lines.isNotEmpty()) {
+                for (line in lines) {
+                    val rect = line.boundingBox ?: continue
+                    val raw = line.text.trim()
+                    if (isGpsOrPhoneRaw(raw)) continue
+                    val clean = normalizeText(raw)
+                    if (clean.isEmpty()) continue
+                    val mappedBox = mapAndClamp(RectF(rect), toSourceMatrix, source.width, source.height)
+                    rawItems.add(TextCandidate(raw, clean, mappedBox))
                 }
-                cont.resume(PlateOcrResult(results, gpsFromText))
+            } else {
+                val rect = block.boundingBox ?: continue
+                val raw = block.text.trim()
+                if (isGpsOrPhoneRaw(raw)) continue
+                val clean = normalizeText(raw)
+                if (clean.isEmpty()) continue
+                val mappedBox = mapAndClamp(RectF(rect), toSourceMatrix, source.width, source.height)
+                rawItems.add(TextCandidate(raw, clean, mappedBox))
             }
-            .addOnFailureListener {
-                cont.resume(PlateOcrResult(emptyList(), null))
+        }
+
+        val grouped = mergeVerticalCandidates(rawItems)
+        val results = mutableListOf<DetectedPlate>()
+
+        for (candidate in grouped) {
+            if (isGpsOrPhoneRaw(candidate.rawText)) continue
+            val corrected = normalizeVietnamesePlate(candidate.text) ?: continue
+            if (!looksLikePlate(corrected)) continue
+
+            val clampedRect = Rect(
+                candidate.box.left.toInt().coerceIn(0, source.width - 1),
+                candidate.box.top.toInt().coerceIn(0, source.height - 1),
+                candidate.box.right.toInt().coerceIn(1, source.width),
+                candidate.box.bottom.toInt().coerceIn(1, source.height)
+            )
+            if (clampedRect.width() < 10 || clampedRect.height() < 6) continue
+
+            val crop = cropAndZoom(source, clampedRect, targetMinWidth = 360) ?: continue
+            val score = BestShotScorer.scoreSharpness(crop)
+
+            results.add(
+                DetectedPlate(
+                    box = RectF(clampedRect),
+                    text = corrected,
+                    zoomedCrop = crop,
+                    sharpness = score
+                )
+            )
+        }
+        return results
+    }
+
+    private fun mapAndClamp(box: RectF, matrix: Matrix?, maxW: Int, maxH: Int): RectF {
+        val out = RectF(box)
+        matrix?.mapRect(out)
+        out.left = out.left.coerceIn(0f, (maxW - 1).toFloat())
+        out.top = out.top.coerceIn(0f, (maxH - 1).toFloat())
+        out.right = out.right.coerceIn(out.left + 1f, maxW.toFloat())
+        out.bottom = out.bottom.coerceIn(out.top + 1f, maxH.toFloat())
+        return out
+    }
+
+    /**
+     * Sửa lỗi nhầm ký tự theo vị trí biển số Việt Nam:
+     * CHỈ áp dụng khi chuỗi đã qua bộ lọc GPS/SĐT và có độ dài 7..9 ký tự (sau khi bỏ - và .).
+     */
+    private fun normalizeVietnamesePlate(rawNormalized: String): String? {
+        val clean = rawNormalized.replace("-", "").replace(".", "")
+        if (clean.length !in 7..9) return null
+        if (Regex("^\\d{4,8}[NSEW]$").matches(clean)) return null
+
+        val chars = clean.toCharArray()
+        // 2 ký tự đầu: mã tỉnh (số)
+        for (i in 0..1) {
+            chars[i] = toDigitChar(chars[i]) ?: return null
+        }
+        // Ký tự thứ 3: sê-ri (chữ)
+        chars[2] = toLetterChar(chars[2]) ?: return null
+
+        // Các ký tự còn lại: số (riêng biển xe máy 8..9 ký tự cho phép vị trí thứ 4 là chữ hoặc số)
+        val digitStartIdx = if (chars.size >= 8 && chars[3].isLetter()) 4 else 3
+        for (i in digitStartIdx until chars.size) {
+            chars[i] = toDigitChar(chars[i]) ?: return null
+        }
+
+        val fixed = String(chars)
+        return if (Regex("^\\d{2}[A-Z][A-Z0-9]?\\d{4,5}$").matches(fixed)) fixed else null
+    }
+
+    private fun toDigitChar(c: Char): Char? = when (c) {
+        in '0'..'9' -> c
+        'O', 'Q', 'D' -> '0'
+        'I', 'L' -> '1'
+        'S' -> '5'
+        'B' -> '8'
+        'Z' -> '2'
+        else -> null
+    }
+
+    private fun toLetterChar(c: Char): Char? = when (c) {
+        in 'A'..'Z' -> c
+        '0' -> 'O'
+        '1' -> 'I'
+        '5' -> 'S'
+        '8' -> 'B'
+        else -> null
+    }
+
+    private fun deduplicatePlates(plates: List<DetectedPlate>): List<DetectedPlate> {
+        val sorted = plates.sortedByDescending { it.sharpness }
+        val kept = mutableListOf<DetectedPlate>()
+        for (cand in sorted) {
+            val dup = kept.any { it.text == cand.text || computeIoU(it.box, cand.box) > 0.40f }
+            if (!dup) {
+                kept.add(cand)
+            } else if (!cand.zoomedCrop.isRecycled) {
+                cand.zoomedCrop.recycle()
             }
+        }
+        return kept
+    }
+
+    private fun computeIoU(a: RectF, b: RectF): Float {
+        val left = maxOf(a.left, b.left)
+        val top = maxOf(a.top, b.top)
+        val right = minOf(a.right, b.right)
+        val bottom = minOf(a.bottom, b.bottom)
+        val interW = (right - left).coerceAtLeast(0f)
+        val interH = (bottom - top).coerceAtLeast(0f)
+        val inter = interW * interH
+        val union = (a.width() * a.height()) + (b.width() * b.height()) - inter
+        return if (union > 0f) inter / union else 0f
     }
 
     private fun extractGpsFromRawText(fullText: String): String? {
@@ -93,12 +333,10 @@ class PlateOcrAnalyzer {
     private fun isGpsOrPhoneRaw(raw: String): Boolean {
         if (raw.isBlank()) return false
         val upper = raw.uppercase()
-        // Chứa ký hiệu độ-phút-giây hoặc mẫu tọa độ N/S/E/W
         if (upper.contains('°') || upper.contains('\'') || upper.contains('"') || upper.contains('″')) {
             return true
         }
         if (GPS_INLINE_REGEX.containsMatchIn(upper)) return true
-        // Loại bỏ chuỗi giống số điện thoại Việt Nam (03/05/07/08/09/02...) dài >= 9 số
         val digitsOnly = upper.replace(Regex("[^0-9]"), "")
         if (digitsOnly.length >= 9 && (digitsOnly.startsWith("0") || digitsOnly.startsWith("84"))) {
             return true
@@ -124,18 +362,18 @@ class PlateOcrAnalyzer {
             used[i] = true
             var combinedRaw = sorted[i].rawText
             var combinedText = sorted[i].text
-            val combinedBox = Rect(sorted[i].box)
+            val combinedBox = RectF(sorted[i].box)
             var currentLineCount = 1
 
             for (j in i + 1 until sorted.size) {
                 if (used[j] || currentLineCount >= 2) continue
                 val other = sorted[j]
                 val verticalGap = other.box.top - combinedBox.bottom
-                val maxAllowedGap = (maxOf(combinedBox.height(), other.box.height()) * 1.15f).toInt()
+                val maxAllowedGap = maxOf(combinedBox.height(), other.box.height()) * 1.15f
                 val overlapX = minOf(combinedBox.right, other.box.right) - maxOf(combinedBox.left, other.box.left)
-                val minWidth = minOf(combinedBox.width(), other.box.width()).coerceAtLeast(1)
+                val minWidth = minOf(combinedBox.width(), other.box.width()).coerceAtLeast(1f)
 
-                val isVerticallyClose = verticalGap in -maxOf(combinedBox.height(), other.box.height()) / 2..maxAllowedGap
+                val isVerticallyClose = verticalGap in (-maxOf(combinedBox.height(), other.box.height()) / 2f)..maxAllowedGap
                 val isHorizontallyAligned = overlapX >= (minWidth * 0.35f)
                 val combinedLen = combinedText.length + other.text.length
 
@@ -157,29 +395,12 @@ class PlateOcrAnalyzer {
 
     private fun looksLikePlate(text: String): Boolean {
         val clean = text.replace("-", "").replace(".", "")
-        if (clean.length < 6 || clean.length > 10) return false
+        if (clean.length !in 7..9) return false
         val digits = clean.count { it.isDigit() }
         val letters = clean.count { it.isLetter() }
-        if (digits < 4 || letters !in 1..3) return false
-        // Chặn mẫu giống tọa độ kết thúc bằng N/S/E/W khi thiếu dấu độ
+        if (digits < 4 || letters !in 1..2) return false
         if (Regex("^\\d{4,8}[NSEW]$").matches(clean)) return false
-        // Khớp định dạng biển số Việt Nam phổ biến (vd: 51F12345, 59A112345, 30K55566)
-        return Regex("^\\d{2}[A-Z][A-Z0-9]?\\d{4,5}$").matches(clean) ||
-            Regex("^[A-Z]{2}\\d{4,5}$").matches(clean)
-    }
-
-    companion object {
-        // Ví dụ: 10°46'9"N 106°41'47"E
-        private val GPS_DMS_PAIR_REGEX = Regex(
-            """\d{1,3}\s*°\s*\d{1,2}\s*['’]\s*\d{0,2}(?:\.\d+)?\s*["”″]?\s*[NS]\s*[,;]?\s*\d{1,3}\s*°\s*\d{1,2}\s*['’]\s*\d{0,2}(?:\.\d+)?\s*["”″]?\s*[EW]""",
-            RegexOption.IGNORE_CASE
-        )
-        // Fallback nếu OCR mất dấu phút/giây nhưng vẫn giữ ký hiệu ° và cặp N/S + E/W
-        private val GPS_DEGREE_PAIR_REGEX = Regex(
-            """\d{1,3}°[^\n]{0,20}[NS]\s*[,;]?\s*\d{1,3}°[^\n]{0,20}[EW]""",
-            RegexOption.IGNORE_CASE
-        )
-        private val GPS_INLINE_REGEX = Regex("""\b\d{4,8}[NSEW]\b""")
+        return Regex("^\\d{2}[A-Z][A-Z0-9]?\\d{4,5}$").matches(clean)
     }
 
     private fun cropAndZoom(src: Bitmap, rect: Rect, targetMinWidth: Int): Bitmap? {
@@ -211,4 +432,16 @@ class PlateOcrAnalyzer {
     }
 
     fun close() = recognizer.close()
+
+    companion object {
+        private val GPS_DMS_PAIR_REGEX = Regex(
+            """\d{1,3}\s*°\s*\d{1,2}\s*['’]\s*\d{0,2}(?:\.\d+)?\s*["”″]?\s*[NS]\s*[,;]?\s*\d{1,3}\s*°\s*\d{1,2}\s*['’]\s*\d{0,2}(?:\.\d+)?\s*["”″]?\s*[EW]""",
+            RegexOption.IGNORE_CASE
+        )
+        private val GPS_DEGREE_PAIR_REGEX = Regex(
+            """\d{1,3}°[^\n]{0,20}[NS]\s*[,;]?\s*\d{1,3}°[^\n]{0,20}[EW]""",
+            RegexOption.IGNORE_CASE
+        )
+        private val GPS_INLINE_REGEX = Regex("""\b\d{4,8}[NSEW]\b""")
+    }
 }

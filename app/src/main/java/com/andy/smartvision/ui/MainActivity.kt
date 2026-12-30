@@ -154,7 +154,14 @@ class MainActivity : AppCompatActivity() {
                         includeVehicles = config.detectVehiclesAndPets
                     )
                 } else emptyList()
-                val ocrResult = if (config.detectPlatesAndOcr) plateOcrAnalyzer.analyzePlates(bitmap) else null
+                val carBoxes = objects.filter { it.label == "Ô tô" }.map { it.box }
+                val ocrResult = if (config.detectPlatesAndOcr) {
+                    plateOcrAnalyzer.analyzePlates(
+                        bitmap = bitmap,
+                        carBoxes = carBoxes,
+                        enableRotationFallback = true
+                    )
+                } else null
                 val plates = ocrResult?.plates ?: emptyList()
                 val gpsText = readExifGps(uri) ?: ocrResult?.gpsFromText
 
