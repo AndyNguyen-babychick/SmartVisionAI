@@ -49,9 +49,11 @@ class PlateOcrAnalyzer {
             results.addAll(extractPlatesFromVisionText(bitmap, fullText, null))
         }
 
-        // Lượt 2: OCR 2 lớp cho từng ô tô chưa có biển số rõ
+        // Lượt 2: OCR 2 lớp CHỈ cho ô tô đủ lớn (>= 60x45px) chưa có biển số rõ
         val carsMissingPlate = carBoxes.filter { carBox ->
-            results.none { plate -> carBox.contains(plate.box.centerX(), plate.box.centerY()) }
+            carBox.width() >= 60f &&
+                carBox.height() >= 45f &&
+                results.none { plate -> carBox.contains(plate.box.centerX(), plate.box.centerY()) }
         }
 
         for (carBox in carsMissingPlate) {
@@ -112,36 +114,40 @@ class PlateOcrAnalyzer {
                 if (straightPlates.isNotEmpty()) return straightPlates
             }
 
-            // Quét bù góc nghiêng ±20° (ưu tiên ảnh tĩnh)
+            // Quét bù 2 nấc xoay ±180° (ưu tiên ±25°, ±45° trước; chỉ khi chưa thấy mới quét ±90°, ±135°, 180°)
             if (enableRotationFallback) {
-                for (angle in floatArrayOf(-20f, 20f)) {
-                    val rotMatrix = Matrix().apply { postRotate(angle) }
-                    val rotated = try {
-                        Bitmap.createBitmap(enhanced, 0, 0, enhanced.width, enhanced.height, rotMatrix, true)
-                    } catch (_: Exception) {
-                        continue
-                    }
-
-                    // Tính inverseMatrix chính xác từ enhanced -> rotated để map ngược về enhanced rồi về source
-                    val offsetMatrix = Matrix().apply {
-                        postRotate(angle)
-                        val mappedBounds = RectF(0f, 0f, enhanced.width.toFloat(), enhanced.height.toFloat())
-                        mapRect(mappedBounds)
-                        postTranslate(-mappedBounds.left, -mappedBounds.top)
-                    }
-                    val rotatedToEnhanced = Matrix()
-                    val hasInverse = offsetMatrix.invert(rotatedToEnhanced)
-
-                    try {
-                        if (!hasInverse) continue
-                        val rotText = recognizeText(rotated) ?: continue
-                        val fullBackMatrix = Matrix(rotatedToEnhanced).apply {
-                            postConcat(enhancedToSource)
+                val tier1Angles = floatArrayOf(-25f, 25f, -45f, 45f)
+                val tier2Angles = floatArrayOf(-90f, 90f, -135f, 135f, 180f)
+                for (angles in listOf(tier1Angles, tier2Angles)) {
+                    for (angle in angles) {
+                        val rotMatrix = Matrix().apply { postRotate(angle) }
+                        val rotated = try {
+                            Bitmap.createBitmap(enhanced, 0, 0, enhanced.width, enhanced.height, rotMatrix, true)
+                        } catch (_: Exception) {
+                            continue
                         }
-                        val rotPlates = extractPlatesFromVisionText(source, rotText, fullBackMatrix)
-                        if (rotPlates.isNotEmpty()) return rotPlates
-                    } finally {
-                        if (rotated !== enhanced && !rotated.isRecycled) rotated.recycle()
+
+                        // Tính inverseMatrix chính xác từ enhanced -> rotated để map ngược về enhanced rồi về source
+                        val offsetMatrix = Matrix().apply {
+                            postRotate(angle)
+                            val mappedBounds = RectF(0f, 0f, enhanced.width.toFloat(), enhanced.height.toFloat())
+                            mapRect(mappedBounds)
+                            postTranslate(-mappedBounds.left, -mappedBounds.top)
+                        }
+                        val rotatedToEnhanced = Matrix()
+                        val hasInverse = offsetMatrix.invert(rotatedToEnhanced)
+
+                        try {
+                            if (!hasInverse) continue
+                            val rotText = recognizeText(rotated) ?: continue
+                            val fullBackMatrix = Matrix(rotatedToEnhanced).apply {
+                                postConcat(enhancedToSource)
+                            }
+                            val rotPlates = extractPlatesFromVisionText(source, rotText, fullBackMatrix)
+                            if (rotPlates.isNotEmpty()) return rotPlates
+                        } finally {
+                            if (rotated !== enhanced && !rotated.isRecycled) rotated.recycle()
+                        }
                     }
                 }
             }

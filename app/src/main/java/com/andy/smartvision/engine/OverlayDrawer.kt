@@ -84,17 +84,19 @@ object OverlayDrawer {
         dotStrokePaint.strokeWidth = (1.8f * scale).coerceAtLeast(1.0f)
         textPaint.textSize = (22f * scale).coerceAtLeast(10f)
 
-        // Tách riêng Người và Phương tiện (chỉ ghép biển số với "Ô tô")
         val persons = vehicles.filter { it.label == "Người" }
         val cars = vehicles.filter { it.label == "Ô tô" }
+        val motorbikes = vehicles.filter { it.label == "Xe máy" }
         val twoWheelers = vehicles.filter { it.label == "Xe máy" || it.label == "Xe đạp" }
 
-        // Gán màu riêng cho từng biển số & CHỈ ghép với "Ô tô" (diện tích chứa nhỏ nhất -> tâm gần nhất)
+        // Gán màu riêng cho từng biển số & CHỈ ghép với "Ô tô"
+        // (chặn gắn nhầm biển số nằm trong khung Xe máy và gần tâm Xe máy hơn Ô tô)
         val plateMatches = if (config.detectPlatesAndOcr) {
             plates.mapIndexed { idx, plate ->
                 val color = platePalette[idx % platePalette.size]
                 val matchedCarIdx = if (config.detectVehiclesAndPets) {
-                    findBestVehicleIndex(plate.box, cars)
+                    val belongsToMotorbike = isCloserToMotorbike(plate.box, motorbikes, cars)
+                    if (belongsToMotorbike) null else findBestVehicleIndex(plate.box, cars)
                 } else {
                     null
                 }
@@ -242,6 +244,28 @@ object OverlayDrawer {
         textPaint.textSize = oldSize
 
         return output
+    }
+
+    /**
+     * Chặn gắn nhầm biển số xe máy lên ô tô bên cạnh:
+     * trả về true nếu tâm biển số nằm trọn trong khung 1 Xe máy và gần tâm Xe máy hơn Ô tô gần nhất.
+     */
+    private fun isCloserToMotorbike(
+        plateBox: RectF,
+        motorbikes: List<VehiclePetItem>,
+        cars: List<VehiclePetItem>
+    ): Boolean {
+        if (motorbikes.isEmpty()) return false
+        val pcx = plateBox.centerX()
+        val pcy = plateBox.centerY()
+        val minMotoDist = motorbikes
+            .filter { it.box.contains(pcx, pcy) }
+            .minOfOrNull { hypot(pcx - it.box.centerX(), pcy - it.box.centerY()) }
+            ?: return false
+
+        val minCarDist = cars.minOfOrNull { hypot(pcx - it.box.centerX(), pcy - it.box.centerY()) }
+            ?: return true
+        return minMotoDist < minCarDist
     }
 
     /**

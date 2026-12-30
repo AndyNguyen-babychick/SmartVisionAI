@@ -1,6 +1,9 @@
 package com.andy.smartvision.ui
 
+import android.Manifest
 import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.ExifInterface
@@ -13,6 +16,7 @@ import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.andy.smartvision.ai.DetectedPlate
 import com.andy.smartvision.ai.FaceAnalyzer
@@ -45,6 +49,14 @@ class MainActivity : AppCompatActivity() {
     private var lastResultVideoFile: File? = null
     private var lastDetectedPlates: List<DetectedPlate> = emptyList()
     private var lastSessionDir: File? = null
+
+    private val cameraPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            startActivity(Intent(this, CameraActivity::class.java))
+        } else {
+            Toast.makeText(this, "Cần cấp quyền Camera để dùng chế độ Quay.", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     private val pickImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -90,6 +102,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupButtons() {
         binding.btnPickImage.setOnClickListener { pickImageLauncher.launch("image/*") }
         binding.btnPickVideo.setOnClickListener { pickVideoLauncher.launch("video/*") }
+        binding.btnOpenCamera.setOnClickListener { openCameraMode() }
 
         binding.btnPresetTraffic.setOnClickListener { applyPreset(ScanPreset.TRAFFIC) }
         binding.btnPresetSecurity.setOnClickListener { applyPreset(ScanPreset.SECURITY) }
@@ -111,6 +124,16 @@ class MainActivity : AppCompatActivity() {
             } else {
                 lastResultBitmap?.let { saveConfirmedResult(it, dir) }
             }
+        }
+    }
+
+    private fun openCameraMode() {
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            startActivity(Intent(this, CameraActivity::class.java))
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 

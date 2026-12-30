@@ -30,7 +30,7 @@ class ObjectDetectorHelper(context: Context) {
             val options = ObjectDetector.ObjectDetectorOptions.builder()
                 .setBaseOptions(baseOptions)
                 .setScoreThreshold(0.30f)
-                .setMaxResults(40)
+                .setMaxResults(50)
                 .setRunningMode(RunningMode.IMAGE)
                 .build()
 
@@ -52,9 +52,6 @@ class ObjectDetectorHelper(context: Context) {
         val mpImage = BitmapImageBuilder(bitmap).build()
         val result = det.detect(mpImage) ?: return emptyList()
 
-        val minPersonTwoWheelerH = maxOf(bitmap.height * 0.05f, 40f)
-        val minCarH = maxOf(bitmap.height * 0.045f, 45f)
-
         val candidates = mutableListOf<RawDetection>()
         result.detections().forEach { detection ->
             val category = detection.categories().firstOrNull() ?: return@forEach
@@ -69,10 +66,6 @@ class ObjectDetectorHelper(context: Context) {
                 "bicycle" -> if (includeVehicles && score >= 0.35f) "Xe đạp" else return@forEach
                 else -> return@forEach
             }
-
-            // Lọc bỏ vật thể quá xa theo tỷ lệ chiều cao ảnh
-            val minH = if (mappedLabel == "Ô tô") minCarH else minPersonTwoWheelerH
-            if (box.height() < minH) return@forEach
 
             candidates.add(RawDetection(mappedLabel, score, RectF(box)))
         }

@@ -38,16 +38,29 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:layout_marginEnd="6dp"
-                android:text="Chọn Ảnh" />
+                android:layout_marginEnd="4dp"
+                android:text="Chọn Ảnh"
+                android:textSize="13sp" />
 
             <Button
                 android:id="@+id/btnPickVideo"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:layout_marginStart="6dp"
-                android:text="Chọn Video (≤90s)" />
+                android:layout_marginHorizontal="4dp"
+                android:text="Video"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnOpenCamera"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="4dp"
+                android:backgroundTint="#FF6D00"
+                android:text="Quay"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp" />
         </LinearLayout>
 
         <TextView

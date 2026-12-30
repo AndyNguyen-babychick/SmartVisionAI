@@ -13,11 +13,11 @@ object ColorDetector {
 
         val boxH = bottom - top
         val isFarVehicle = boxH < 120
-        // Xe ở xa: thu hẹp vùng mẫu vào giữa thân xe hơn; xe gần: x 25%..75%, y 45%..80%
+        // Xe ở xa: thu hẹp vùng mẫu vào giữa thân xe hơn; xe gần: x 25%..75%, y 42%..78%
         val xStartRatio = if (isFarVehicle) 0.32f else 0.25f
         val xEndRatio = if (isFarVehicle) 0.68f else 0.75f
-        val yStartRatio = if (isFarVehicle) 0.48f else 0.45f
-        val yEndRatio = if (isFarVehicle) 0.76f else 0.80f
+        val yStartRatio = if (isFarVehicle) 0.48f else 0.42f
+        val yEndRatio = if (isFarVehicle) 0.76f else 0.78f
 
         val cx1 = left + ((right - left) * xStartRatio).toInt()
         val cx2 = left + ((right - left) * xEndRatio).toInt()
@@ -60,7 +60,7 @@ object ColorDetector {
     }
 
     private fun classifyNeutral(v: Float): String = when {
-        v >= 0.62f -> "Trang"
+        v >= 0.58f -> "Trang"
         v >= 0.28f -> "XamBac"
         else -> "Den"
     }
