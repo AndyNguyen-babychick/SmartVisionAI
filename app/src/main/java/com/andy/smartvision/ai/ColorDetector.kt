@@ -11,11 +11,11 @@ object ColorDetector {
         val right = box.right.coerceIn(left + 1, frame.width)
         val bottom = box.bottom.coerceIn(top + 1, frame.height)
 
-        // Lấy vùng giữa thân xe (x: 25%..75%, y: 42%..78%), né kính chắn gió, bánh xe và nền đường
+        // Lấy vùng thân xe / nắp capo thấp hơn (x: 25%..75%, y: 45%..80%), né kính chắn gió, bánh xe và nền đường
         val cx1 = left + ((right - left) * 0.25f).toInt()
         val cx2 = left + ((right - left) * 0.75f).toInt()
-        val cy1 = top + ((bottom - top) * 0.42f).toInt()
-        val cy2 = top + ((bottom - top) * 0.78f).toInt()
+        val cy1 = top + ((bottom - top) * 0.45f).toInt()
+        val cy2 = top + ((bottom - top) * 0.80f).toInt()
 
         val counts = mutableMapOf<String, Int>()
         val hsv = FloatArray(3)
@@ -42,16 +42,22 @@ object ColorDetector {
         return counts.maxByOrNull { it.value }?.key ?: "KhongRo"
     }
 
-    private fun classifyHsv(h: Float, s: Float, v: Float): String = when {
-        v < 0.28f -> "Den"
-        s < 0.16f && v >= 0.58f -> "Trang"
-        s < 0.18f -> "XamBac"
-        h < 15f || h >= 340f -> "Do"
-        h < 40f -> "Cam"
-        h < 68f -> "Vang"
-        h < 165f -> "XanhLa"
-        h < 255f -> "XanhDuong"
-        h < 295f -> "Tim"
-        else -> "Hong"
+    private fun classifyNeutral(v: Float): String = when {
+        v >= 0.62f -> "Trang"
+        v >= 0.28f -> "XamBac"
+        else -> "Den"
+    }
+
+    private fun classifyHsv(h: Float, s: Float, v: Float): String {
+        if (s < 0.25f) return classifyNeutral(v)
+        return when {
+            h < 15f || h >= 340f -> "Do"
+            h < 40f -> "Cam"
+            h < 68f -> "Vang"
+            h < 165f -> "XanhLa"
+            h < 255f -> if (s >= 0.28f) "XanhDuong" else classifyNeutral(v)
+            h < 295f -> "Tim"
+            else -> "Hong"
+        }
     }
 }

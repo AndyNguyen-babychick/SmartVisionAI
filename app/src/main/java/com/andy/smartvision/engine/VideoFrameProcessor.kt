@@ -95,7 +95,14 @@ class VideoFrameProcessor(
                 val resized = Bitmap.createScaledBitmap(rawFrame, width, height, true)
 
                 val faces = if (config.detectFaces) faceAnalyzer.detectFaces(resized, false) else emptyList()
-                val objects = if (config.detectVehiclesAndPets) objectDetector.detect(resized, config.detectBrandAndColor) else emptyList()
+                val objects = if (config.detectFaces || config.detectVehiclesAndPets) {
+                    objectDetector.detect(
+                        bitmap = resized,
+                        detectColor = config.detectBrandAndColor,
+                        includePersons = config.detectFaces,
+                        includeVehicles = config.detectVehiclesAndPets
+                    )
+                } else emptyList()
                 val ocrResult = if (config.detectPlatesAndOcr) plateOcrAnalyzer.analyzePlates(resized) else null
                 val plates = ocrResult?.plates ?: emptyList()
                 if (!ocrResult?.gpsFromText.isNullOrBlank()) {
@@ -112,12 +119,16 @@ class VideoFrameProcessor(
                     }
                 }
 
+                val persons = objects.filter { it.label == "Người" }
+                val unmatchedFaces = faces.count { f ->
+                    persons.none { p -> p.box.contains(f.box.centerX(), f.box.centerY()) }
+                }
                 val cars = objects.count { it.label == "Ô tô" }
                 val motorbikes = objects.count { it.label == "Xe máy" }
                 val bicycles = objects.count { it.label == "Xe đạp" }
 
                 val stats = FrameStats(
-                    personCount = faces.size,
+                    personCount = persons.size + unmatchedFaces,
                     vehicleCount = cars + motorbikes + bicycles,
                     carCount = cars,
                     motorbikeCount = motorbikes,

@@ -84,27 +84,43 @@ object OverlayDrawer {
         dotStrokePaint.strokeWidth = (1.8f * scale).coerceAtLeast(1.0f)
         textPaint.textSize = (22f * scale).coerceAtLeast(10f)
 
-        // Gán màu riêng cho từng biển số & ghép vào xe theo quy tắc diện tích nhỏ nhất -> tâm gần nhất
+        // Tách riêng Người và Phương tiện (chỉ ghép biển số với "Ô tô")
+        val persons = vehicles.filter { it.label == "Người" }
+        val cars = vehicles.filter { it.label == "Ô tô" }
+        val twoWheelers = vehicles.filter { it.label == "Xe máy" || it.label == "Xe đạp" }
+
+        // Gán màu riêng cho từng biển số & CHỈ ghép với "Ô tô" (diện tích chứa nhỏ nhất -> tâm gần nhất)
         val plateMatches = if (config.detectPlatesAndOcr) {
             plates.mapIndexed { idx, plate ->
                 val color = platePalette[idx % platePalette.size]
-                val matchedIdx = if (config.detectVehiclesAndPets) {
-                    findBestVehicleIndex(plate.box, vehicles)
+                val matchedCarIdx = if (config.detectVehiclesAndPets) {
+                    findBestVehicleIndex(plate.box, cars)
                 } else {
                     null
                 }
-                PlateMatch(plate, color, matchedIdx)
+                PlateMatch(plate, color, matchedCarIdx)
             }
         } else {
             emptyList()
         }
-        val matchesByVehicle = plateMatches.filter { it.vehicleIndex != null }
+        val matchesByCar = plateMatches.filter { it.vehicleIndex != null }
             .groupBy { it.vehicleIndex!! }
 
-        // 1. Người: thu gọn padding & viền mảnh quanh khuôn mặt / phần đầu
+        val dotRadius = (8f * scale).coerceAtLeast(4.5f)
+        val personDotRadius = (7f * scale).coerceAtLeast(4f)
+
+        // 1. Người: chấm vàng (#FFEA00) ở trung tâm thân người + khung xanh lá (#00E676) cho khuôn mặt rõ
         if (config.detectFaces) {
+            persons.forEach { person ->
+                val cx = person.box.centerX().coerceIn(personDotRadius + 2f, source.width - personDotRadius - 2f)
+                val cy = person.box.centerY().coerceIn(personDotRadius + 2f, source.height - personDotRadius - 2f)
+                dotFillPaint.color = Color.parseColor("#FFEA00")
+                canvas.drawCircle(cx, cy, personDotRadius, dotFillPaint)
+                canvas.drawCircle(cx, cy, personDotRadius, dotStrokePaint)
+            }
+
             val oldSize = textPaint.textSize
-            textPaint.textSize = (18f * scale).coerceAtLeast(9f)
+            textPaint.textSize = (17f * scale).coerceAtLeast(9f)
             faces.forEachIndexed { idx, face ->
                 val insetX = face.box.width() * 0.06f
                 val insetY = face.box.height() * 0.06f
@@ -122,43 +138,48 @@ object OverlayDrawer {
             textPaint.textSize = oldSize
         }
 
-        // 2. Phương tiện: chấm màu khớp khung biển số & nhãn góc trên bên phải (<Màu xe> • <Biển số>)
+        // 2. Phương tiện tối giản (không vẽ khung chữ nhật chồng chéo):
+        // - Ô tô: chấm tròn trung tâm + nhãn <Màu> • <Hãng (nếu có)> • <Biển số>
+        // - Xe máy / Xe đạp: chỉ chấm 1 chấm tròn (không nhãn chữ, không ghép biển số)
         if (config.detectVehiclesAndPets) {
-            val dotRadius = (7.5f * scale).coerceAtLeast(4f)
-            vehicles.forEachIndexed { idx, item ->
-                canvas.drawRect(item.box, vehiclePaint)
-                val linkedMatches = matchesByVehicle[idx].orEmpty()
+            twoWheelers.forEach { item ->
+                val cx = item.box.centerX().coerceIn(dotRadius + 2f, source.width - dotRadius - 2f)
+                val cy = item.box.centerY().coerceIn(dotRadius + 2f, source.height - dotRadius - 2f)
+                dotFillPaint.color = Color.parseColor("#29B6F6")
+                canvas.drawCircle(cx, cy, dotRadius * 0.85f, dotFillPaint)
+                canvas.drawCircle(cx, cy, dotRadius * 0.85f, dotStrokePaint)
+            }
+
+            cars.forEachIndexed { idx, item ->
+                val linkedMatches = matchesByCar[idx].orEmpty()
                 val primaryMatch = linkedMatches.firstOrNull()
+                val accentColor = primaryMatch?.color ?: Color.parseColor("#29B6F6")
 
-                val baseLabel = "${item.label} #${item.trackingId}"
-                drawLabel(canvas, baseLabel, item.box.left, item.box.top - 4f * scale, Color.parseColor("#29B6F6"), Color.BLACK)
+                // Chấm tròn màu ở trung tâm ô tô (trùng màu khung biển số nếu có ghép)
+                val cx = item.box.centerX().coerceIn(dotRadius + 2f, source.width - dotRadius - 2f)
+                val cy = item.box.centerY().coerceIn(dotRadius + 2f, source.height - dotRadius - 2f)
+                dotFillPaint.color = accentColor
+                canvas.drawCircle(cx, cy, dotRadius, dotFillPaint)
+                canvas.drawCircle(cx, cy, dotRadius, dotStrokePaint)
 
-                // Nhãn góc trên bên phải khung xe: <Màu xe> • <Biển số>
-                val topRightParts = buildList {
+                // Nhãn gọn đặt phía trên chấm trung tâm xe
+                val parts = buildList {
                     if (config.detectBrandAndColor && !item.colorName.isNullOrBlank()) {
                         add(item.colorName)
+                    }
+                    if (!item.brandName.isNullOrBlank()) {
+                        add(item.brandName)
                     }
                     if (primaryMatch != null) {
                         add(primaryMatch.plate.text)
                     }
                 }
-                if (topRightParts.isNotEmpty()) {
-                    val rightLabel = topRightParts.joinToString(" • ")
-                    val badgeBg = primaryMatch?.color ?: Color.parseColor("#29B6F6")
-                    val tw = textPaint.measureText(rightLabel) + 10f
-                    val rightX = (item.box.right - tw).coerceIn(4f, (source.width - tw - 4f).coerceAtLeast(4f))
-                    drawLabel(canvas, rightLabel, rightX, item.box.top - 4f * scale, badgeBg, Color.BLACK)
-                }
-
-                // Chấm tròn màu liên kết trực quan với màu khung biển số
-                linkedMatches.forEachIndexed { mIdx, match ->
-                    val dotCx = (item.box.left + dotRadius + 6f * scale + mIdx * (dotRadius * 2.4f))
-                        .coerceIn(dotRadius + 2f, source.width - dotRadius - 2f)
-                    val dotCy = (item.box.top + dotRadius + 6f * scale)
-                        .coerceIn(dotRadius + 2f, source.height - dotRadius - 2f)
-                    dotFillPaint.color = match.color
-                    canvas.drawCircle(dotCx, dotCy, dotRadius, dotFillPaint)
-                    canvas.drawCircle(dotCx, dotCy, dotRadius, dotStrokePaint)
+                if (parts.isNotEmpty()) {
+                    val label = parts.joinToString(" • ")
+                    val tw = textPaint.measureText(label) + 10f
+                    val labelX = (cx - tw / 2f).coerceIn(4f, (source.width - tw - 4f).coerceAtLeast(4f))
+                    val labelY = (cy - dotRadius - 6f * scale).coerceAtLeast(textPaint.textSize + 4f)
+                    drawLabel(canvas, label, labelX, labelY, accentColor, Color.BLACK)
                 }
             }
         }
