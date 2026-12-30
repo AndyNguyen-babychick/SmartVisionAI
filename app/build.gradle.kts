@@ -27,7 +27,7 @@ android {
             if (keystoreFile.exists()) {
                 storeFile = keystoreFile
                 storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
-                keyAlias = System.getenv("KEY_ALIAS") ?: "ute.tkb"
+                keyAlias = System.getenv("KEY_ALIAS") ?: "smartvision"
                 keyPassword = System.getenv("KEY_PASSWORD") ?: ""
             }
         }
@@ -73,15 +73,4 @@ dependencies {
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
-
-    // TensorFlow Lite + GPU Delegate (tối ưu Snapdragon 8 Elite Gen 5)
-    implementation("org.tensorflow:tensorflow-lite:2.16.1")
-    implementation("org.tensorflow:tensorflow-lite-gpu:2.16.1")
-    implementation("org.tensorflow:tensorflow-lite-gpu-api:2.16.1")
-    implementation("org.tensorflow:tensorflow-lite-support:0.4.4")
-
-    // Media3 để kiểm tra thời lượng <= 90s và hỗ trợ xử lý video
-    implementation("androidx.media3:media3-transformer:1.5.0")
-    implementation("androidx.media3:media3-effect:1.5.0")
-    implementation("androidx.media3:media3-common:1.5.0")
 }

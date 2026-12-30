@@ -19,29 +19,42 @@ data class DetectedPlate(
 class PlateOcrAnalyzer {
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
+    private data class TextCandidate(val text: String, val box: Rect)
+
     suspend fun detectPlates(bitmap: Bitmap): List<DetectedPlate> = suspendCancellableCoroutine { cont ->
         val image = InputImage.fromBitmap(bitmap, 0)
         recognizer.process(image)
             .addOnSuccessListener { visionText ->
+                val rawItems = mutableListOf<TextCandidate>()
+                for (block in visionText.textBlocks) {
+                    val lines = block.lines
+                    if (lines.isNotEmpty()) {
+                        for (line in lines) {
+                            val rect = line.boundingBox ?: continue
+                            val clean = normalizeText(line.text)
+                            if (clean.isNotEmpty()) rawItems.add(TextCandidate(clean, Rect(rect)))
+                        }
+                    } else {
+                        val rect = block.boundingBox ?: continue
+                        val clean = normalizeText(block.text)
+                        if (clean.isNotEmpty()) rawItems.add(TextCandidate(clean, Rect(rect)))
+                    }
+                }
+
+                // Gom nhóm các dòng / block gần nhau theo trục dọc và chồng lấn trục X (biển số 2 dòng)
+                val grouped = mergeVerticalCandidates(rawItems)
                 val results = mutableListOf<DetectedPlate>()
 
-                for (block in visionText.textBlocks) {
-                    val raw = block.text
-                        .replace("\n", "")
-                        .replace(" ", "")
-                        .uppercase()
-                        .replace(Regex("[^A-Z0-9.-]"), "")
+                for (candidate in grouped) {
+                    if (!looksLikePlate(candidate.text)) continue
 
-                    if (!looksLikePlate(raw)) continue
-
-                    val rect = block.boundingBox ?: continue
-                    val crop = cropAndZoom(bitmap, rect, targetMinWidth = 360) ?: continue
+                    val crop = cropAndZoom(bitmap, candidate.box, targetMinWidth = 360) ?: continue
                     val score = BestShotScorer.scoreSharpness(crop)
 
                     results.add(
                         DetectedPlate(
-                            box = RectF(rect),
-                            text = raw,
+                            box = RectF(candidate.box),
+                            text = candidate.text,
                             zoomedCrop = crop,
                             sharpness = score
                         )
@@ -52,6 +65,50 @@ class PlateOcrAnalyzer {
             .addOnFailureListener {
                 cont.resume(emptyList())
             }
+    }
+
+    private fun normalizeText(input: String): String =
+        input
+            .replace("\n", "")
+            .replace(" ", "")
+            .uppercase()
+            .replace(Regex("[^A-Z0-9.-]"), "")
+
+    private fun mergeVerticalCandidates(items: List<TextCandidate>): List<TextCandidate> {
+        if (items.isEmpty()) return emptyList()
+        val sorted = items.sortedBy { it.box.top }
+        val used = BooleanArray(sorted.size)
+        val merged = mutableListOf<TextCandidate>()
+
+        for (i in sorted.indices) {
+            if (used[i]) continue
+            used[i] = true
+            var combinedText = sorted[i].text
+            val combinedBox = Rect(sorted[i].box)
+            var currentLineCount = 1
+
+            for (j in i + 1 until sorted.size) {
+                if (used[j] || currentLineCount >= 2) continue
+                val other = sorted[j]
+                val verticalGap = other.box.top - combinedBox.bottom
+                val maxAllowedGap = (maxOf(combinedBox.height(), other.box.height()) * 1.15f).toInt()
+                val overlapX = minOf(combinedBox.right, other.box.right) - maxOf(combinedBox.left, other.box.left)
+                val minWidth = minOf(combinedBox.width(), other.box.width()).coerceAtLeast(1)
+
+                val isVerticallyClose = verticalGap in -maxOf(combinedBox.height(), other.box.height()) / 2..maxAllowedGap
+                val isHorizontallyAligned = overlapX >= (minWidth * 0.35f)
+                val combinedLen = combinedText.length + other.text.length
+
+                if (isVerticallyClose && isHorizontallyAligned && combinedLen <= 12) {
+                    used[j] = true
+                    combinedText += other.text
+                    combinedBox.union(other.box)
+                    currentLineCount++
+                }
+            }
+            merged.add(TextCandidate(combinedText, combinedBox))
+        }
+        return merged
     }
 
     suspend fun readPlateText(plateBitmap: Bitmap): String =

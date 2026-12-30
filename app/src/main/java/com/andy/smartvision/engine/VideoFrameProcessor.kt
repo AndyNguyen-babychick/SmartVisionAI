@@ -50,17 +50,32 @@ class VideoFrameProcessor(
             val width = ((sampleFrame.width * scale).toInt() / 2) * 2
             val height = ((sampleFrame.height * scale).toInt() / 2) * 2
 
+            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val colorFormats = try {
+                encoder.codecInfo
+                    .getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                    .colorFormats
+            } catch (_: Exception) {
+                IntArray(0)
+            }
+            val selectedColorFormat = when {
+                colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar) ->
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+                colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar) ->
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
+                else -> MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+            }
+            val usePlanarI420 = selectedColorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
+
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, selectedColorFormat)
                 setInteger(MediaFormat.KEY_BIT_RATE, width * height * 4)
                 setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             }
 
-            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
-                configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                start()
-            }
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder.start()
 
             muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             var trackIndex = -1
@@ -81,7 +96,12 @@ class VideoFrameProcessor(
 
                 plates.forEach { p ->
                     val existing = bestPlates[p.text]
-                    if (existing == null || p.sharpness > existing.sharpness) bestPlates[p.text] = p
+                    if (existing == null || p.sharpness > existing.sharpness) {
+                        if (existing != null && existing.zoomedCrop !== p.zoomedCrop && !existing.zoomedCrop.isRecycled) {
+                            existing.zoomedCrop.recycle()
+                        }
+                        bestPlates[p.text] = p
+                    }
                 }
 
                 val cars = objects.count { it.label == "Ô tô" }
@@ -106,7 +126,15 @@ class VideoFrameProcessor(
                     config = config
                 )
 
-                val yuv = bitmapToNv12(drawn, width, height)
+                // Chỉ recycle các crop không được giữ trong bestPlates SAU KHI đã vẽ xong overlay
+                plates.forEach { p ->
+                    val isKept = bestPlates.values.any { it.zoomedCrop === p.zoomedCrop }
+                    if (!isKept && !p.zoomedCrop.isRecycled) {
+                        p.zoomedCrop.recycle()
+                    }
+                }
+
+                val yuv = if (usePlanarI420) bitmapToI420(drawn, width, height) else bitmapToNv12(drawn, width, height)
                 val inIndex = encoder.dequeueInputBuffer(10_000)
                 if (inIndex >= 0) {
                     val inBuf: ByteBuffer? = encoder.getInputBuffer(inIndex)
@@ -115,14 +143,21 @@ class VideoFrameProcessor(
                     encoder.queueInputBuffer(inIndex, 0, yuv.size, timeUs, 0)
                 }
 
-                drainEncoder(encoder, muxer, bufferInfo, false) { idx ->
+                drainEncoder(
+                    encoder = encoder,
+                    muxer = muxer,
+                    bufferInfo = bufferInfo,
+                    endOfStream = false,
+                    trackIndex = trackIndex,
+                    muxerStarted = muxerStarted
+                ) { idx ->
                     trackIndex = idx
                     muxerStarted = true
                 }
 
-                rawFrame.recycle()
-                resized.recycle()
-                drawn.recycle()
+                if (rawFrame !== resized && !rawFrame.isRecycled) rawFrame.recycle()
+                if (resized !== drawn && !resized.isRecycled) resized.recycle()
+                if (!drawn.isRecycled) drawn.recycle()
 
                 val percent = (((i + 1).toFloat() / totalFrames) * 100).toInt().coerceIn(0, 100)
                 withContext(Dispatchers.Main) { onProgress(percent) }
@@ -132,7 +167,14 @@ class VideoFrameProcessor(
             if (inIndex >= 0) {
                 encoder.queueInputBuffer(inIndex, 0, 0, safeDurationMs * 1000L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
             }
-            drainEncoder(encoder, muxer, bufferInfo, true) { idx ->
+            drainEncoder(
+                encoder = encoder,
+                muxer = muxer,
+                bufferInfo = bufferInfo,
+                endOfStream = true,
+                trackIndex = trackIndex,
+                muxerStarted = muxerStarted
+            ) { idx ->
                 trackIndex = idx
                 muxerStarted = true
             }
@@ -152,28 +194,32 @@ class VideoFrameProcessor(
         muxer: MediaMuxer,
         bufferInfo: MediaCodec.BufferInfo,
         endOfStream: Boolean,
+        trackIndex: Int,
+        muxerStarted: Boolean,
         onTrackAdded: (Int) -> Unit
     ) {
-        var added = false
+        var currentTrackIndex = trackIndex
+        var isStarted = muxerStarted
         while (true) {
             val outIndex = encoder.dequeueOutputBuffer(bufferInfo, 10_000)
             when {
                 outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!endOfStream) break
                 outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    if (!added) {
+                    if (!isStarted) {
                         val newTrack = muxer.addTrack(encoder.outputFormat)
                         muxer.start()
+                        currentTrackIndex = newTrack
+                        isStarted = true
                         onTrackAdded(newTrack)
-                        added = true
                     }
                 }
                 outIndex >= 0 -> {
                     val outBuf = encoder.getOutputBuffer(outIndex) ?: continue
                     if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) bufferInfo.size = 0
-                    if (bufferInfo.size != 0) {
+                    if (bufferInfo.size != 0 && isStarted && currentTrackIndex >= 0) {
                         outBuf.position(bufferInfo.offset)
                         outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                        muxer.writeSampleData(0, outBuf, bufferInfo)
+                        muxer.writeSampleData(currentTrackIndex, outBuf, bufferInfo)
                     }
                     encoder.releaseOutputBuffer(outIndex, false)
                     if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
@@ -204,6 +250,37 @@ class VideoFrameProcessor(
                     val v = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
                     yuv[uvIndex++] = u.coerceIn(0, 255).toByte()
                     yuv[uvIndex++] = v.coerceIn(0, 255).toByte()
+                }
+            }
+        }
+        return yuv
+    }
+
+    private fun bitmapToI420(bitmap: Bitmap, w: Int, h: Int): ByteArray {
+        val argb = IntArray(w * h)
+        bitmap.getPixels(argb, 0, w, 0, 0, w, h)
+        val frameSize = w * h
+        val qFrameSize = frameSize / 4
+        val yuv = ByteArray(frameSize * 3 / 2)
+        var yIndex = 0
+        var uIndex = frameSize
+        var vIndex = frameSize + qFrameSize
+
+        for (j in 0 until h) {
+            for (i in 0 until w) {
+                val c = argb[j * w + i]
+                val r = (c shr 16) and 0xFF
+                val g = (c shr 8) and 0xFF
+                val b = c and 0xFF
+
+                val y = ((66 * r + 129 * g + 25 * b + 128) shr 8) + 16
+                yuv[yIndex++] = y.coerceIn(0, 255).toByte()
+
+                if (j % 2 == 0 && i % 2 == 0) {
+                    val u = ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
+                    val v = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
+                    yuv[uIndex++] = u.coerceIn(0, 255).toByte()
+                    yuv[vIndex++] = v.coerceIn(0, 255).toByte()
                 }
             }
         }

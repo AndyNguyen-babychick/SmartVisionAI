@@ -5,7 +5,7 @@ enum class ScanMode { FAST_SCAN, FULL_RENDER }
 
 data class ScanConfig(
     val detectFaces: Boolean = true,
-    val classifyAgeGender: Boolean = true,
+    val classifyAgeGender: Boolean = false,
     val detectVehiclesAndPets: Boolean = true,
     val detectPlatesAndOcr: Boolean = true,
     val detectBrandAndColor: Boolean = true,
@@ -24,7 +24,7 @@ data class ScanConfig(
                 detectVehiclesAndPets = true,
                 detectPlatesAndOcr = true,
                 detectBrandAndColor = true,
-                useVirtualLine = true
+                useVirtualLine = false
             )
             ScanPreset.SECURITY -> ScanConfig(
                 detectFaces = true,
