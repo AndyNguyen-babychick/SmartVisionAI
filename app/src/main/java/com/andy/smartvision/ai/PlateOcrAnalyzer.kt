@@ -35,7 +35,7 @@ class PlateOcrAnalyzer {
                     if (!looksLikePlate(raw)) continue
 
                     val rect = block.boundingBox ?: continue
-                    val crop = cropAndZoom(bitmap, rect, targetMinWidth = 420) ?: continue
+                    val crop = cropAndZoom(bitmap, rect, targetMinWidth = 360) ?: continue
                     val score = BestShotScorer.scoreSharpness(crop)
 
                     results.add(
@@ -61,17 +61,18 @@ class PlateOcrAnalyzer {
         if (text.length < 5 || text.length > 12) return false
         val digits = text.count { it.isDigit() }
         val letters = text.count { it.isLetter() }
-        // Biển số VN thường có >= 4 số và 1-2 chữ cái (VD: 60A12345, 51F-123.45, 60B1-234.56)
         return digits >= 4 && letters >= 1
     }
 
     private fun cropAndZoom(src: Bitmap, rect: Rect, targetMinWidth: Int): Bitmap? {
-        val padX = (rect.width() * 0.18f).toInt()
-        val padY = (rect.height() * 0.25f).toInt()
+        // Mở rộng viền trên nhiều hơn (65%) để giữ trọn dòng mã tỉnh ở biển số 2 dòng
+        val padX = (rect.width() * 0.25f).toInt()
+        val padTop = (rect.height() * 0.65f).toInt()
+        val padBottom = (rect.height() * 0.30f).toInt()
         val left = (rect.left - padX).coerceIn(0, src.width - 1)
-        val top = (rect.top - padY).coerceIn(0, src.height - 1)
+        val top = (rect.top - padTop).coerceIn(0, src.height - 1)
         val right = (rect.right + padX).coerceIn(left + 1, src.width)
-        val bottom = (rect.bottom + padY).coerceIn(top + 1, src.height)
+        val bottom = (rect.bottom + padBottom).coerceIn(top + 1, src.height)
 
         val w = right - left
         val h = bottom - top

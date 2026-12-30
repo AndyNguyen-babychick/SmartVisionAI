@@ -3,7 +3,6 @@ package com.andy.smartvision.ui
 import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.PointF
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -52,7 +51,6 @@ class MainActivity : AppCompatActivity() {
             isVideoSelected = false
             lastResultVideoFile = null
             binding.btnSaveResult.visibility = View.GONE
-            binding.ivPlateZoom.visibility = View.GONE
             binding.ivPreview.setImageURI(uri)
             binding.tvStatus.text = "Đã chọn ẢNH. Sẵn sàng phân tích!"
         }
@@ -69,8 +67,7 @@ class MainActivity : AppCompatActivity() {
                 isVideoSelected = true
                 lastResultBitmap = null
                 binding.btnSaveResult.visibility = View.GONE
-                binding.ivPlateZoom.visibility = View.GONE
-                binding.tvStatus.text = "Đã chọn VIDEO (${durationMs / 1000}s). Sẵn sàng tracking từng khung hình!"
+                binding.tvStatus.text = "Đã chọn VIDEO (${durationMs / 1000}s). Sẵn sàng phân tích!"
             }
         }
     }
@@ -103,23 +100,15 @@ class MainActivity : AppCompatActivity() {
                 binding.tvStatus.text = "Vui lòng chọn ẢNH hoặc VIDEO (≤ 90s) trước!"
                 return@setOnClickListener
             }
-            if (isVideoSelected) {
-                processFullVideo(uri)
-            } else {
-                processImage(uri)
-            }
+            if (isVideoSelected) processFullVideo(uri) else processImage(uri)
         }
 
         binding.btnSaveResult.setOnClickListener {
             val dir = lastSessionDir ?: return@setOnClickListener
             if (isVideoSelected) {
-                val vidFile = lastResultVideoFile
-                if (vidFile != null && vidFile.exists()) {
-                    saveVideoToGallery(vidFile, dir)
-                }
+                lastResultVideoFile?.takeIf { it.exists() }?.let { saveVideoToGallery(it, dir) }
             } else {
-                val bmp = lastResultBitmap
-                if (bmp != null) saveConfirmedResult(bmp, dir)
+                lastResultBitmap?.let { saveConfirmedResult(it, dir) }
             }
         }
     }
@@ -127,77 +116,58 @@ class MainActivity : AppCompatActivity() {
     private fun applyPreset(preset: ScanPreset) {
         val cfg = ScanConfig.fromPreset(preset)
         binding.swFaces.isChecked = cfg.detectFaces
-        binding.swAgeGender.isChecked = cfg.classifyAgeGender
         binding.swVehicles.isChecked = cfg.detectVehiclesAndPets
         binding.swPlates.isChecked = cfg.detectPlatesAndOcr
         binding.swBrandColor.isChecked = cfg.detectBrandAndColor
-        binding.swVirtualLine.isChecked = cfg.useVirtualLine
         binding.swWatermark.isChecked = cfg.showWatermark
         binding.tvStatus.text = "Đã áp dụng Preset: ${preset.name}"
     }
 
     private fun currentConfig(): ScanConfig = ScanConfig(
         detectFaces = binding.swFaces.isChecked,
-        classifyAgeGender = binding.swAgeGender.isChecked,
+        classifyAgeGender = false,
         detectVehiclesAndPets = binding.swVehicles.isChecked,
         detectPlatesAndOcr = binding.swPlates.isChecked,
         detectBrandAndColor = binding.swBrandColor.isChecked,
-        useVirtualLine = binding.swVirtualLine.isChecked,
+        useVirtualLine = false,
         showWatermark = binding.swWatermark.isChecked
     )
 
     private fun processImage(uri: Uri) {
         val config = currentConfig()
-        binding.tvStatus.text = "Đang phân tích ảnh offline (Mặt + Xe + Biển số Zoom)..."
+        binding.tvStatus.text = "Đang phân tích ảnh..."
         binding.btnProcess.isEnabled = false
         binding.btnSaveResult.visibility = View.GONE
-        binding.ivPlateZoom.visibility = View.GONE
 
         lifecycleScope.launch {
             val result = withContext(Dispatchers.Default) {
                 val bitmap = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
                     ?: return@withContext null
 
-                val faces = if (config.detectFaces) {
-                    faceAnalyzer.detectFaces(bitmap, config.classifyAgeGender)
-                } else emptyList()
-
-                val objects = if (config.detectVehiclesAndPets) {
-                    objectDetector.detect(bitmap, config.detectBrandAndColor)
-                } else emptyList()
-
-                val plates = if (config.detectPlatesAndOcr) {
-                    plateOcrAnalyzer.detectPlates(bitmap)
-                } else emptyList()
+                val faces = if (config.detectFaces) faceAnalyzer.detectFaces(bitmap, false) else emptyList()
+                val objects = if (config.detectVehiclesAndPets) objectDetector.detect(bitmap, config.detectBrandAndColor) else emptyList()
+                val plates = if (config.detectPlatesAndOcr) plateOcrAnalyzer.detectPlates(bitmap) else emptyList()
 
                 val cars = objects.count { it.label == "Ô tô" }
                 val motorbikes = objects.count { it.label == "Xe máy" }
                 val bicycles = objects.count { it.label == "Xe đạp" }
-                val pets = objects.count { it.label == "Chó" || it.label == "Mèo" }
-                val personsFromObj = objects.count { it.label == "Người" }
 
                 val stats = FrameStats(
-                    personCount = maxOf(faces.size, personsFromObj),
+                    personCount = faces.size,
                     vehicleCount = cars + motorbikes + bicycles,
                     carCount = cars,
                     motorbikeCount = motorbikes,
                     bicycleCount = bicycles,
-                    petCount = pets,
                     plateCount = plates.size
                 )
-
-                val line = if (config.useVirtualLine) {
-                    Pair(PointF(0f, bitmap.height * 0.65f), PointF(bitmap.width.toFloat(), bitmap.height * 0.65f))
-                } else null
 
                 val aiBitmap = OverlayDrawer.drawOverlays(
                     source = bitmap,
                     faces = faces,
                     vehicles = objects,
-                    plateBoxes = plates.map { Pair(it.box, it.text) },
+                    plates = plates,
                     stats = stats,
-                    config = config,
-                    virtualLine = line
+                    config = config
                 )
                 Pair(aiBitmap, plates)
             }
@@ -208,19 +178,9 @@ class MainActivity : AppCompatActivity() {
                 lastDetectedPlates = result.second
                 lastSessionDir = storage.createSessionDir("IMG")
                 binding.ivPreview.setImageBitmap(result.first)
-
-                val bestPlate = result.second.maxByOrNull { it.sharpness }
-                if (bestPlate != null) {
-                    binding.ivPlateZoom.setImageBitmap(bestPlate.zoomedCrop)
-                    binding.ivPlateZoom.visibility = View.VISIBLE
-                    binding.tvStatus.text = "✅ Xong! Đã bắt ${result.second.size} biển số (nét nhất: ${bestPlate.text}). Bấm SAVE để lưu."
-                } else {
-                    binding.ivPlateZoom.visibility = View.GONE
-                    binding.tvStatus.text = "✅ Phân tích xong! Kiểm tra kết quả rồi bấm LƯU ẢNH."
-                }
-
-                binding.btnSaveResult.text = "LƯU ẢNH & BIỂN SỐ ZOOM (SAVE)"
+                binding.btnSaveResult.text = "LƯU ẢNH (SAVE)"
                 binding.btnSaveResult.visibility = View.VISIBLE
+                binding.tvStatus.text = "✅ Phân tích xong! Kiểm tra kết quả rồi bấm LƯU ẢNH."
             } else {
                 binding.tvStatus.text = "Không thể đọc file ảnh đã chọn."
             }
@@ -229,10 +189,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun processFullVideo(uri: Uri) {
         val config = currentConfig()
-        binding.tvStatus.text = "Đang tracking từng khung hình video: 0%..."
+        binding.tvStatus.text = "Đang phân tích video: 0%..."
         binding.btnProcess.isEnabled = false
         binding.btnSaveResult.visibility = View.GONE
-        binding.ivPlateZoom.visibility = View.GONE
 
         lifecycleScope.launch {
             val sessionDir = storage.createSessionDir("VID")
@@ -244,7 +203,7 @@ class MainActivity : AppCompatActivity() {
                 config = config,
                 targetFps = 10
             ) { percent ->
-                binding.tvStatus.text = "Đang tracking từng khung hình & bắt biển số: $percent%"
+                binding.tvStatus.text = "Đang tracking video: $percent%"
             }
 
             binding.btnProcess.isEnabled = true
@@ -252,16 +211,9 @@ class MainActivity : AppCompatActivity() {
                 lastSessionDir = sessionDir
                 lastResultVideoFile = outputFile
                 lastDetectedPlates = plates
-
-                val bestPlate = plates.maxByOrNull { it.sharpness }
-                if (bestPlate != null) {
-                    binding.ivPlateZoom.setImageBitmap(bestPlate.zoomedCrop)
-                    binding.ivPlateZoom.visibility = View.VISIBLE
-                }
-
-                binding.btnSaveResult.text = "LƯU VIDEO (.MP4) & BIỂN SỐ ZOOM"
+                binding.btnSaveResult.text = "LƯU VIDEO (.MP4)"
                 binding.btnSaveResult.visibility = View.VISIBLE
-                binding.tvStatus.text = "✅ Ghép xong video! Bắt được ${plates.size} biển số zoom. Bấm LƯU để xem."
+                binding.tvStatus.text = "✅ Ghép xong video (.mp4)! Bắt được ${plates.size} số xe."
             } else {
                 binding.tvStatus.text = "❌ Không thể xuất video .mp4. Hãy thử video ngắn hơn."
             }
@@ -272,18 +224,14 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             selectedUri?.let { storage.copyRawFromUri(sessionDir, it, false) }
             storage.saveAiBitmap(sessionDir, bitmap)
-            lastDetectedPlates.forEach { p ->
-                storage.savePlateBestShot(sessionDir, p.zoomedCrop, p.text, "AUTO", "AUTO")
-            }
-
             saveBitmapToGallery(bitmap, "${sessionDir.name}_AI.jpg", "Pictures/SmartVisionAI")
             lastDetectedPlates.forEach { p ->
                 saveBitmapToGallery(p.zoomedCrop, "${p.text}_ZOOM.jpg", "Pictures/SmartVisionAI/Plates")
             }
 
             withContext(Dispatchers.Main) {
-                binding.tvStatus.text = "💾 Đã lưu ảnh + ${lastDetectedPlates.size} ảnh zoom biển số vào Pictures/SmartVisionAI"
-                Toast.makeText(this@MainActivity, "Đã lưu ảnh & biển số zoom!", Toast.LENGTH_SHORT).show()
+                binding.tvStatus.text = "💾 Đã lưu ảnh vào Pictures/SmartVisionAI"
+                Toast.makeText(this@MainActivity, "Đã lưu ảnh thành công!", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -305,14 +253,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            lastDetectedPlates.forEach { p ->
-                storage.savePlateBestShot(sessionDir, p.zoomedCrop, p.text, "AUTO", "AUTO")
-                saveBitmapToGallery(p.zoomedCrop, "${p.text}_ZOOM.jpg", "Pictures/SmartVisionAI/Plates")
-            }
-
             withContext(Dispatchers.Main) {
-                binding.tvStatus.text = "💾 Đã lưu video vào Movies/SmartVisionAI & ${lastDetectedPlates.size} biển số zoom!"
-                Toast.makeText(this@MainActivity, "Đã lưu video & biển số zoom!", Toast.LENGTH_SHORT).show()
+                binding.tvStatus.text = "💾 Đã lưu video vào Movies/SmartVisionAI/$filename"
+                Toast.makeText(this@MainActivity, "Đã lưu video thành công!", Toast.LENGTH_SHORT).show()
             }
         }
     }

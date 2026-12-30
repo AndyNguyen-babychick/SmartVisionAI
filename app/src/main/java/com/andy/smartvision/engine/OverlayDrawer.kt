@@ -1,6 +1,7 @@
 package com.andy.smartvision.engine
 
 import android.graphics.*
+import com.andy.smartvision.ai.DetectedPlate
 import com.andy.smartvision.model.FaceTrackItem
 import com.andy.smartvision.model.FrameStats
 import com.andy.smartvision.model.ScanConfig
@@ -10,42 +11,30 @@ import java.util.*
 
 object OverlayDrawer {
     private val facePaint = Paint().apply {
-        color = Color.parseColor("#00E676") // Xanh lá cho khuôn mặt
+        color = Color.parseColor("#00E676")
         style = Paint.Style.STROKE
-        strokeWidth = 5f
         isAntiAlias = true
     }
 
     private val vehiclePaint = Paint().apply {
-        color = Color.parseColor("#29B6F6") // Xanh dương cho phương tiện/động vật
+        color = Color.parseColor("#29B6F6")
         style = Paint.Style.STROKE
-        strokeWidth = 5f
         isAntiAlias = true
     }
 
-    private val platePaint = Paint().apply {
-        color = Color.parseColor("#FFEA00") // Vàng cho biển số
+    private val borderPaint = Paint().apply {
+        color = Color.parseColor("#FFEA00")
         style = Paint.Style.STROKE
-        strokeWidth = 5f
-        isAntiAlias = true
-    }
-
-    private val linePaint = Paint().apply {
-        color = Color.parseColor("#FF5252") // Đỏ cho vạch đếm ảo
-        style = Paint.Style.STROKE
-        strokeWidth = 6f
-        pathEffect = DashPathEffect(floatArrayOf(20f, 12f), 0f)
         isAntiAlias = true
     }
 
     private val textBgPaint = Paint().apply {
-        color = Color.argb(180, 0, 0, 0)
+        color = Color.argb(185, 0, 0, 0)
         style = Paint.Style.FILL
     }
 
     private val textPaint = Paint().apply {
         color = Color.WHITE
-        textSize = 32f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         isAntiAlias = true
     }
@@ -54,86 +43,80 @@ object OverlayDrawer {
         source: Bitmap,
         faces: List<FaceTrackItem>,
         vehicles: List<VehiclePetItem>,
-        plateBoxes: List<Pair<RectF, String>>,
+        plates: List<DetectedPlate>,
         stats: FrameStats,
-        config: ScanConfig,
-        virtualLine: Pair<PointF, PointF>? = null,
-        gpsText: String? = null
+        config: ScanConfig
     ): Bitmap {
         val output = source.copy(Bitmap.Config.ARGB_8888, true)
         val canvas = Canvas(output)
-        val scale = (source.width / 1080f).coerceAtLeast(0.7f)
+        // Scale linh hoạt theo chiều rộng thực tế để ảnh nhỏ không bị chữ khổng lồ che kín xe
+        val scale = (source.width / 1080f).coerceIn(0.32f, 1.5f)
 
-        facePaint.strokeWidth = 5f * scale
-        vehiclePaint.strokeWidth = 5f * scale
-        platePaint.strokeWidth = 5f * scale
-        textPaint.textSize = 28f * scale
+        facePaint.strokeWidth = (3.5f * scale).coerceAtLeast(1.5f)
+        vehiclePaint.strokeWidth = (3.5f * scale).coerceAtLeast(1.5f)
+        borderPaint.strokeWidth = (3f * scale).coerceAtLeast(1.5f)
+        textPaint.textSize = (24f * scale).coerceAtLeast(11f)
 
-        // 1. Vẽ vạch đếm ảo (nếu bật)
-        if (config.useVirtualLine && virtualLine != null) {
-            linePaint.strokeWidth = 6f * scale
-            canvas.drawLine(
-                virtualLine.first.x, virtualLine.first.y,
-                virtualLine.second.x, virtualLine.second.y,
-                linePaint
-            )
-        }
-
-        // 2. Vẽ khuôn mặt + Tuổi/Giới tính
+        // 1. Người: chỉ đóng khung khuôn mặt / phần đầu gọn gàng
         if (config.detectFaces) {
-            faces.forEach { face ->
+            faces.forEachIndexed { idx, face ->
                 canvas.drawRect(face.box, facePaint)
-                val info = buildString {
-                    append("#${face.trackingId}")
-                    if (!face.ageGroup.isNullOrEmpty()) append(" ${face.ageGroup}")
-                    if (!face.gender.isNullOrEmpty()) append(" ${face.gender}")
-                }
-                drawLabel(canvas, info, face.box.left, face.box.top - 8f * scale, Color.parseColor("#00E676"))
+                drawLabel(canvas, "#${idx + 1}", face.box.left, face.box.top - 4f * scale, Color.parseColor("#00E676"), Color.BLACK)
             }
         }
 
-        // 3. Vẽ phương tiện & động vật + Màu/Hãng xe
+        // 2. Phương tiện: nhãn gọn hơn, chỉ hiện loại xe + màu xe (nếu bật)
         if (config.detectVehiclesAndPets) {
             vehicles.forEach { item ->
                 canvas.drawRect(item.box, vehiclePaint)
                 val info = buildString {
                     append("${item.label} #${item.trackingId}")
-                    if (!item.brandName.isNullOrEmpty()) append(" | ${item.brandName}")
-                    if (!item.colorName.isNullOrEmpty()) append(" | ${item.colorName}")
+                    if (config.detectBrandAndColor && !item.colorName.isNullOrEmpty()) {
+                        append(" • ${item.colorName}")
+                    }
                 }
-                drawLabel(canvas, info, item.box.left, item.box.top - 8f * scale, Color.parseColor("#29B6F6"))
+                drawLabel(canvas, info, item.box.left, item.box.top - 4f * scale, Color.parseColor("#29B6F6"), Color.BLACK)
             }
         }
 
-        // 4. Vẽ khung biển số + OCR
+        // 3. Nhận diện số xe: KHÔNG đóng khung đè lên biển số, vẽ ảnh zoom to ngay gần phương tiện
         if (config.detectPlatesAndOcr) {
-            plateBoxes.forEach { (box, ocrText) ->
-                canvas.drawRect(box, platePaint)
-                drawLabel(canvas, ocrText, box.left, box.top - 8f * scale, Color.parseColor("#FFEA00"), Color.BLACK)
+            val targetW = (source.width * 0.22f).toInt().coerceIn(90, 260)
+            plates.forEach { plate ->
+                val aspect = plate.zoomedCrop.height.toFloat() / plate.zoomedCrop.width.coerceAtLeast(1)
+                val targetH = (targetW * aspect).toInt().coerceIn(36, 130)
+
+                val cx = plate.box.centerX()
+                val drawLeft = (cx - targetW / 2f).coerceIn(4f, (source.width - targetW - 4f).coerceAtLeast(4f))
+                val drawTop = (plate.box.top - targetH - textPaint.textSize - 14f * scale)
+                    .coerceIn(4f, (source.height - targetH - 4f).coerceAtLeast(4f))
+
+                val destRect = RectF(drawLeft, drawTop, drawLeft + targetW, drawTop + targetH)
+                canvas.drawBitmap(plate.zoomedCrop, null, destRect, null)
+                canvas.drawRect(destRect, borderPaint)
+                drawLabel(canvas, plate.text, drawLeft, drawTop - 2f * scale, Color.parseColor("#FFEA00"), Color.BLACK)
             }
         }
 
-        // 5. Bảng thông số góc trên bên trái
+        // 4. Bảng thông số góc trên (đã bỏ NL/TE/Nam/Nữ và bỏ vạch đếm ảo)
         if (config.showWatermark) {
             val lines = mutableListOf<String>()
-            lines.add("Người: ${stats.personCount} (NL:${stats.adultCount} TE:${stats.childCount} | Nam:${stats.maleCount} Nữ:${stats.femaleCount})")
-            lines.add("Xe: ${stats.vehicleCount} (Ô tô:${stats.carCount} Máy:${stats.motorbikeCount} Đạp:${stats.bicycleCount}) | Thú: ${stats.petCount}")
-            if (config.detectPlatesAndOcr) lines.add("Biển số: ${stats.plateCount}")
-            if (config.useVirtualLine) lines.add("Qua vạch -> Vào: ${stats.lineInCount} | Ra: ${stats.lineOutCount}")
+            if (config.detectFaces) lines.add("Người: ${stats.personCount}")
+            if (config.detectVehiclesAndPets) {
+                lines.add("Phương tiện: ${stats.vehicleCount} (Ô tô:${stats.carCount} Máy:${stats.motorbikeCount} Đạp:${stats.bicycleCount})")
+            }
+            if (config.detectPlatesAndOcr) lines.add("Số xe: ${stats.plateCount}")
+            lines.add(SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()).format(Date()))
 
-            val timeStr = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()).format(Date())
-            val footer = if (config.showGps && !gpsText.isNullOrEmpty()) "$timeStr | GPS: $gpsText" else timeStr
-            lines.add(footer)
+            val pad = (12f * scale).coerceAtLeast(6f)
+            val lineH = textPaint.textSize * 1.3f
+            val maxW = lines.maxOfOrNull { textPaint.measureText(it) } ?: 120f
+            val boxRect = RectF(pad, pad, pad * 2.5f + maxW, pad * 2f + lineH * lines.size)
 
-            val pad = 16f * scale
-            val lineH = textPaint.textSize * 1.35f
-            val maxW = lines.maxOfOrNull { textPaint.measureText(it) } ?: 300f
-            val boxRect = RectF(pad, pad, pad * 3 + maxW, pad * 2 + lineH * lines.size)
-
-            canvas.drawRoundRect(boxRect, 14f * scale, 14f * scale, textBgPaint)
+            canvas.drawRoundRect(boxRect, 8f * scale, 8f * scale, textBgPaint)
             textPaint.color = Color.WHITE
             lines.forEachIndexed { i, text ->
-                canvas.drawText(text, pad * 2, pad * 1.5f + lineH * (i + 0.85f), textPaint)
+                canvas.drawText(text, pad * 1.75f, pad * 1.25f + lineH * (i + 0.85f), textPaint)
             }
         }
 
@@ -150,14 +133,14 @@ object OverlayDrawer {
     ) {
         val tw = textPaint.measureText(text)
         val th = textPaint.textSize
-        val safeY = y.coerceAtLeast(th + 8f)
-        val rect = RectF(x, safeY - th - 6f, x + tw + 16f, safeY + 6f)
+        val safeY = y.coerceAtLeast(th + 4f)
+        val rect = RectF(x, safeY - th - 4f, x + tw + 10f, safeY + 4f)
         val oldBg = textBgPaint.color
         val oldFg = textPaint.color
         textBgPaint.color = bgColor
         textPaint.color = fgColor
-        canvas.drawRoundRect(rect, 6f, 6f, textBgPaint)
-        canvas.drawText(text, x + 8f, safeY - 2f, textPaint)
+        canvas.drawRoundRect(rect, 4f, 4f, textBgPaint)
+        canvas.drawText(text, x + 5f, safeY - 1f, textPaint)
         textBgPaint.color = oldBg
         textPaint.color = oldFg
     }

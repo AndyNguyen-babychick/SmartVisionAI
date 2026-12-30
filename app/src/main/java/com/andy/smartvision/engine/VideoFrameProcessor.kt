@@ -2,7 +2,6 @@ package com.andy.smartvision.engine
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.PointF
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -70,47 +69,31 @@ class VideoFrameProcessor(
 
             val stepMs = (1000L / targetFps).coerceAtLeast(33L)
             val totalFrames = (safeDurationMs / stepMs).toInt().coerceAtLeast(1)
-            val virtualLine = if (config.useVirtualLine) {
-                Pair(PointF(0f, height * 0.65f), PointF(width.toFloat(), height * 0.65f))
-            } else null
 
             for (i in 0 until totalFrames) {
                 val timeUs = (i * stepMs) * 1000L
                 val rawFrame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST) ?: continue
                 val resized = Bitmap.createScaledBitmap(rawFrame, width, height, true)
 
-                val faces = if (config.detectFaces) {
-                    faceAnalyzer.detectFaces(resized, config.classifyAgeGender)
-                } else emptyList()
-
-                val objects = if (config.detectVehiclesAndPets) {
-                    objectDetector.detect(resized, config.detectBrandAndColor)
-                } else emptyList()
-
-                val plates = if (config.detectPlatesAndOcr) {
-                    plateOcrAnalyzer.detectPlates(resized)
-                } else emptyList()
+                val faces = if (config.detectFaces) faceAnalyzer.detectFaces(resized, false) else emptyList()
+                val objects = if (config.detectVehiclesAndPets) objectDetector.detect(resized, config.detectBrandAndColor) else emptyList()
+                val plates = if (config.detectPlatesAndOcr) plateOcrAnalyzer.detectPlates(resized) else emptyList()
 
                 plates.forEach { p ->
                     val existing = bestPlates[p.text]
-                    if (existing == null || p.sharpness > existing.sharpness) {
-                        bestPlates[p.text] = p
-                    }
+                    if (existing == null || p.sharpness > existing.sharpness) bestPlates[p.text] = p
                 }
 
                 val cars = objects.count { it.label == "Ô tô" }
                 val motorbikes = objects.count { it.label == "Xe máy" }
                 val bicycles = objects.count { it.label == "Xe đạp" }
-                val pets = objects.count { it.label == "Chó" || it.label == "Mèo" }
-                val personsFromObj = objects.count { it.label == "Người" }
 
                 val stats = FrameStats(
-                    personCount = maxOf(faces.size, personsFromObj),
+                    personCount = faces.size,
                     vehicleCount = cars + motorbikes + bicycles,
                     carCount = cars,
                     motorbikeCount = motorbikes,
                     bicycleCount = bicycles,
-                    petCount = pets,
                     plateCount = plates.size
                 )
 
@@ -118,10 +101,9 @@ class VideoFrameProcessor(
                     source = resized,
                     faces = faces,
                     vehicles = objects,
-                    plateBoxes = plates.map { Pair(it.box, it.text) },
+                    plates = plates,
                     stats = stats,
-                    config = config,
-                    virtualLine = virtualLine
+                    config = config
                 )
 
                 val yuv = bitmapToNv12(drawn, width, height)
@@ -176,9 +158,7 @@ class VideoFrameProcessor(
         while (true) {
             val outIndex = encoder.dequeueOutputBuffer(bufferInfo, 10_000)
             when {
-                outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                    if (!endOfStream) break
-                }
+                outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!endOfStream) break
                 outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     if (!added) {
                         val newTrack = muxer.addTrack(encoder.outputFormat)
@@ -189,9 +169,7 @@ class VideoFrameProcessor(
                 }
                 outIndex >= 0 -> {
                     val outBuf = encoder.getOutputBuffer(outIndex) ?: continue
-                    if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
-                        bufferInfo.size = 0
-                    }
+                    if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) bufferInfo.size = 0
                     if (bufferInfo.size != 0) {
                         outBuf.position(bufferInfo.offset)
                         outBuf.limit(bufferInfo.offset + bufferInfo.size)

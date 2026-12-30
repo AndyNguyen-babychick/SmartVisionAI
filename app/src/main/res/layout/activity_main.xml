@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="Tối ưu GPU/NPU cho Redmi K90 Pro Max • Video ≤ 90s"
+            android:text="Tối ưu cho Redmi K90 Pro Max • Video ≤ 90s"
             android:textColor="#90CAF9"
             android:textSize="13sp" />
 
@@ -108,15 +108,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:checked="true"
-                android:text="Quét &amp; Tracking khuôn mặt"
-                android:textColor="#FFFFFF" />
-
-            <com.google.android.material.switchmaterial.SwitchMaterial
-                android:id="@+id/swAgeGender"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:checked="true"
-                android:text="Phân loại Tuổi / Giới tính"
+                android:text="Người"
                 android:textColor="#FFFFFF" />
 
             <com.google.android.material.switchmaterial.SwitchMaterial
@@ -124,7 +116,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:checked="true"
-                android:text="Phương tiện (Ô tô, Xe máy, Đạp) &amp; Thú"
+                android:text="Phương tiện"
                 android:textColor="#FFFFFF" />
 
             <com.google.android.material.switchmaterial.SwitchMaterial
@@ -132,7 +124,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:checked="true"
-                android:text="Biển số xe (Best-Shot + OCR)"
+                android:text="Nhận diện số xe"
                 android:textColor="#FFFFFF" />
 
             <com.google.android.material.switchmaterial.SwitchMaterial
@@ -140,15 +132,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:checked="true"
-                android:text="Nhận diện Hãng/Logo &amp; Màu xe"
-                android:textColor="#FFFFFF" />
-
-            <com.google.android.material.switchmaterial.SwitchMaterial
-                android:id="@+id/swVirtualLine"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:checked="false"
-                android:text="Vạch đếm ảo (Virtual Line)"
+                android:text="Màu xe"
                 android:textColor="#FFFFFF" />
 
             <com.google.android.material.switchmaterial.SwitchMaterial
@@ -182,21 +166,11 @@
         <ImageView
             android:id="@+id/ivPreview"
             android:layout_width="match_parent"
-            android:layout_height="320dp"
+            android:layout_height="340dp"
             android:layout_marginTop="12dp"
             android:background="#000000"
             android:contentDescription="Xem trước kết quả"
             android:scaleType="fitCenter" />
-
-        <ImageView
-            android:id="@+id/ivPlateZoom"
-            android:layout_width="match_parent"
-            android:layout_height="120dp"
-            android:layout_marginTop="8dp"
-            android:background="#1A1A1A"
-            android:contentDescription="Ảnh zoom biển số"
-            android:scaleType="fitCenter"
-            android:visibility="gone" />
 
         <Button
             android:id="@+id/btnSaveResult"

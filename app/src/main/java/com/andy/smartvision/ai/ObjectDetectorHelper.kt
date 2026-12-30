@@ -20,8 +20,8 @@ class ObjectDetectorHelper(context: Context) {
 
             val options = ObjectDetector.ObjectDetectorOptions.builder()
                 .setBaseOptions(baseOptions)
-                .setScoreThreshold(0.35f)
-                .setMaxResults(25)
+                .setScoreThreshold(0.42f)
+                .setMaxResults(20)
                 .setRunningMode(RunningMode.IMAGE)
                 .build()
 
@@ -37,21 +37,19 @@ class ObjectDetectorHelper(context: Context) {
         val result = det.detect(mpImage) ?: return emptyList()
 
         val items = mutableListOf<VehiclePetItem>()
-        result.detections().forEachIndexed { idx, detection ->
-            val category = detection.categories().firstOrNull() ?: return@forEachIndexed
+        var nextId = 1
+        result.detections().forEach { detection ->
+            val category = detection.categories().firstOrNull() ?: return@forEach
             val rawLabel = category.categoryName().lowercase()
             val mappedLabel = when (rawLabel) {
                 "car", "bus", "truck" -> "Ô tô"
                 "motorcycle" -> "Xe máy"
                 "bicycle" -> "Xe đạp"
-                "dog" -> "Chó"
-                "cat" -> "Mèo"
-                "person" -> "Người"
-                else -> return@forEachIndexed
+                else -> return@forEach
             }
 
             val box = detection.boundingBox()
-            val colorName = if (detectColor && mappedLabel in listOf("Ô tô", "Xe máy", "Xe đạp")) {
+            val colorName = if (detectColor) {
                 ColorDetector.detectVehicleColor(
                     bitmap,
                     Rect(box.left.toInt(), box.top.toInt(), box.right.toInt(), box.bottom.toInt())
@@ -60,7 +58,7 @@ class ObjectDetectorHelper(context: Context) {
 
             items.add(
                 VehiclePetItem(
-                    trackingId = idx + 1,
+                    trackingId = nextId++,
                     label = mappedLabel,
                     confidence = category.score(),
                     box = box,
