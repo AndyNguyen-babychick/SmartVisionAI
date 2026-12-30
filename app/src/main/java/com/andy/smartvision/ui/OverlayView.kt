@@ -9,9 +9,9 @@ import android.graphics.Typeface
 import android.util.AttributeSet
 import android.view.View
 import com.andy.smartvision.ai.DetectedPlate
+import com.andy.smartvision.engine.OverlayDrawer
 import com.andy.smartvision.model.FaceTrackItem
 import com.andy.smartvision.model.VehiclePetItem
-import kotlin.math.hypot
 
 class OverlayView @JvmOverloads constructor(
     context: Context,
@@ -128,21 +128,10 @@ class OverlayView @JvmOverloads constructor(
             canvas.drawRect(pr, platePaint)
             drawLabel(canvas, plate.text, pr.left, pr.top - 4f, color)
 
-            val pcx = plate.box.centerX()
-            val pcy = plate.box.centerY()
-            val motoDist = motorbikes
-                .filter { it.box.contains(pcx, pcy) }
-                .minOfOrNull { hypot(pcx - it.box.centerX(), pcy - it.box.centerY()) }
-            val carDist = cars.minOfOrNull { hypot(pcx - it.box.centerX(), pcy - it.box.centerY()) }
-            val belongsToMoto = motoDist != null && (carDist == null || motoDist < carDist)
+            val belongsToMoto = OverlayDrawer.shouldExcludeMotorbikePlate(plate.box, motorbikes, cars)
 
             if (!belongsToMoto) {
-                val matchedIdx = cars.indices
-                    .filter { cars[it].box.contains(plate.box) }
-                    .minByOrNull { cars[it].box.width() * cars[it].box.height() }
-                    ?: cars.indices
-                        .filter { cars[it].box.contains(pcx, pcy) }
-                        .minByOrNull { cars[it].box.width() * cars[it].box.height() }
+                val matchedIdx = OverlayDrawer.findBestVehicleIndex(plate.box, cars)
                 if (matchedIdx != null && !carColorMap.containsKey(matchedIdx)) {
                     carColorMap[matchedIdx] = color
                     carPlateMap[matchedIdx] = plate.text

@@ -11,6 +11,7 @@ import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector
 
 class ObjectDetectorHelper(context: Context) {
+    private val yoloDetector = YoloDetector(context)
     private var detector: ObjectDetector? = null
     private val carBrandClassifier = CarBrandClassifier(context)
 
@@ -21,22 +22,24 @@ class ObjectDetectorHelper(context: Context) {
     )
 
     init {
-        try {
-            val baseOptions = BaseOptions.builder()
-                .setModelAssetPath("models/efficientdet_lite0.tflite")
-                .build()
+        if (!yoloDetector.isReady) {
+            try {
+                val baseOptions = BaseOptions.builder()
+                    .setModelAssetPath("models/efficientdet_lite0.tflite")
+                    .build()
 
-            // Đặt ngưỡng toàn cục thấp nhất (0.30f) rồi lọc ngưỡng riêng cho từng lớp bên dưới
-            val options = ObjectDetector.ObjectDetectorOptions.builder()
-                .setBaseOptions(baseOptions)
-                .setScoreThreshold(0.30f)
-                .setMaxResults(50)
-                .setRunningMode(RunningMode.IMAGE)
-                .build()
+                // Đặt ngưỡng toàn cục thấp nhất (0.30f) rồi lọc ngưỡng riêng cho từng lớp bên dưới
+                val options = ObjectDetector.ObjectDetectorOptions.builder()
+                    .setBaseOptions(baseOptions)
+                    .setScoreThreshold(0.30f)
+                    .setMaxResults(50)
+                    .setRunningMode(RunningMode.IMAGE)
+                    .build()
 
-            detector = ObjectDetector.createFromOptions(context, options)
-        } catch (_: Exception) {
-            detector = null
+                detector = ObjectDetector.createFromOptions(context, options)
+            } catch (_: Exception) {
+                detector = null
+            }
         }
     }
 
@@ -46,32 +49,41 @@ class ObjectDetectorHelper(context: Context) {
         includePersons: Boolean = true,
         includeVehicles: Boolean = true
     ): List<VehiclePetItem> {
-        val det = detector ?: return emptyList()
         if (!includePersons && !includeVehicles) return emptyList()
 
-        val mpImage = BitmapImageBuilder(bitmap).build()
-        val result = det.detect(mpImage) ?: return emptyList()
+        val filtered = if (yoloDetector.isReady) {
+            yoloDetector.detect(
+                bitmap = bitmap,
+                includePersons = includePersons,
+                includeVehicles = includeVehicles,
+                maxResults = 50
+            ).map { RawDetection(it.label, it.score, it.box) }
+        } else {
+            val det = detector ?: return emptyList()
+            val mpImage = BitmapImageBuilder(bitmap).build()
+            val result = det.detect(mpImage) ?: return emptyList()
 
-        val candidates = mutableListOf<RawDetection>()
-        result.detections().forEach { detection ->
-            val category = detection.categories().firstOrNull() ?: return@forEach
-            val rawLabel = category.categoryName().lowercase()
-            val score = category.score()
-            val box = detection.boundingBox()
+            val candidates = mutableListOf<RawDetection>()
+            result.detections().forEach { detection ->
+                val category = detection.categories().firstOrNull() ?: return@forEach
+                val rawLabel = category.categoryName().lowercase()
+                val score = category.score()
+                val box = detection.boundingBox()
 
-            val mappedLabel = when (rawLabel) {
-                "person" -> if (includePersons && score >= 0.30f) "Người" else return@forEach
-                "car", "bus", "truck" -> if (includeVehicles && score >= 0.35f) "Ô tô" else return@forEach
-                "motorcycle" -> if (includeVehicles && score >= 0.32f) "Xe máy" else return@forEach
-                "bicycle" -> if (includeVehicles && score >= 0.35f) "Xe đạp" else return@forEach
-                else -> return@forEach
+                val mappedLabel = when (rawLabel) {
+                    "person" -> if (includePersons && score >= 0.30f) "Người" else return@forEach
+                    "car", "bus", "truck" -> if (includeVehicles && score >= 0.35f) "Ô tô" else return@forEach
+                    "motorcycle" -> if (includeVehicles && score >= 0.32f) "Xe máy" else return@forEach
+                    "bicycle" -> if (includeVehicles && score >= 0.35f) "Xe đạp" else return@forEach
+                    else -> return@forEach
+                }
+
+                candidates.add(RawDetection(mappedLabel, score, RectF(box)))
             }
 
-            candidates.add(RawDetection(mappedLabel, score, RectF(box)))
+            // Lọc trùng khung (NMS) riêng từng lớp với IoU > 0.50f
+            applyPerClassNms(candidates, iouThreshold = 0.50f)
         }
-
-        // Lọc trùng khung (NMS) riêng từng lớp với IoU > 0.50f
-        val filtered = applyPerClassNms(candidates, iouThreshold = 0.50f)
 
         val items = mutableListOf<VehiclePetItem>()
         var nextPersonId = 1
@@ -148,6 +160,7 @@ class ObjectDetectorHelper(context: Context) {
     }
 
     fun close() {
+        yoloDetector.close()
         detector?.close()
         detector = null
         carBrandClassifier.close()

@@ -1,5 +1,6 @@
 package com.andy.smartvision.ai
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
@@ -27,8 +28,9 @@ data class PlateOcrResult(
     val gpsFromText: String? = null
 )
 
-class PlateOcrAnalyzer {
+class PlateOcrAnalyzer(context: Context? = null) {
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private val plateDetector: PlateDetector? = context?.let { PlateDetector(it) }
 
     private data class TextCandidate(val rawText: String, val text: String, val box: RectF)
 
@@ -38,12 +40,35 @@ class PlateOcrAnalyzer {
     suspend fun analyzePlates(
         bitmap: Bitmap,
         carBoxes: List<RectF> = emptyList(),
-        enableRotationFallback: Boolean = false
+        enableRotationFallback: Boolean = false,
+        preferDualVariant: Boolean = enableRotationFallback
     ): PlateOcrResult {
-        // Lượt 1: quét toàn ảnh để lấy gpsFromText và bắt biển số ngay cả khi tắt swVehicles
+        // Lượt 1: quét toàn ảnh để lấy gpsFromText (và bắt biển số ngay cả khi chưa có model YOLO)
         val fullText = recognizeText(bitmap)
         val gpsFromText = fullText?.let { extractGpsFromRawText(it.text) }
         val results = mutableListOf<DetectedPlate>()
+
+        // Nếu có model YOLO biển số chuyên dụng (vn_plate_yolo.tflite), ưu tiên tầng 1 PlateDetector
+        val detector = plateDetector
+        if (detector?.isReady == true) {
+            val detectedBoxes = detector.detect(bitmap, useTiling = preferDualVariant).map { it.box }
+            if (detectedBoxes.isNotEmpty()) {
+                results.addAll(
+                    analyzePlateBoxes(
+                        bitmap = bitmap,
+                        plateBoxes = detectedBoxes,
+                        preferDualVariant = preferDualVariant
+                    )
+                )
+            }
+            if (fullText != null) {
+                results.addAll(extractPlatesFromVisionText(bitmap, fullText, null))
+            }
+            return PlateOcrResult(
+                plates = deduplicatePlates(results),
+                gpsFromText = gpsFromText
+            )
+        }
 
         if (fullText != null) {
             results.addAll(extractPlatesFromVisionText(bitmap, fullText, null))
@@ -57,7 +82,12 @@ class PlateOcrAnalyzer {
         }
 
         for (carBox in carsMissingPlate) {
-            val found = detectPlateInCarBox(bitmap, carBox, enableRotationFallback)
+            val found = detectPlateInCarBox(
+                source = bitmap,
+                carBox = carBox,
+                enableRotationFallback = enableRotationFallback,
+                preferDualVariant = preferDualVariant
+            )
             results.addAll(found)
         }
 
@@ -67,10 +97,85 @@ class PlateOcrAnalyzer {
         )
     }
 
+    /**
+     * Tầng 2 OCR trực tiếp trên danh sách vùng biển số từ PlateDetector:
+     * nới biên 8%, upscale 480px–640px, chạy 2 biến thể (ảnh gốc upscale & grayscale contrast cao).
+     */
+    suspend fun analyzePlateBoxes(
+        bitmap: Bitmap,
+        plateBoxes: List<RectF>,
+        preferDualVariant: Boolean = true
+    ): List<DetectedPlate> {
+        val results = mutableListOf<DetectedPlate>()
+        for (rawBox in plateBoxes) {
+            val padX = rawBox.width() * 0.08f
+            val padY = rawBox.height() * 0.08f
+            val left = (rawBox.left - padX).toInt().coerceIn(0, bitmap.width - 1)
+            val top = (rawBox.top - padY).toInt().coerceIn(0, bitmap.height - 1)
+            val right = (rawBox.right + padX).toInt().coerceIn(left + 1, bitmap.width)
+            val bottom = (rawBox.bottom + padY).toInt().coerceIn(top + 1, bitmap.height)
+            val cropW = right - left
+            val cropH = bottom - top
+            if (cropW < 16 || cropH < 10) continue
+
+            val rawCrop = try {
+                Bitmap.createBitmap(bitmap, left, top, cropW, cropH)
+            } catch (_: Exception) {
+                continue
+            }
+
+            val targetW = when {
+                cropW < 480 -> 480
+                cropW > 640 -> 640
+                else -> cropW
+            }
+            val scale = targetW.toFloat() / cropW.toFloat()
+            val scaledH = (cropH * scale).toInt().coerceAtLeast(1)
+            val upscaled = if (kotlin.math.abs(scale - 1f) > 0.01f) {
+                Bitmap.createScaledBitmap(rawCrop, targetW, scaledH, true)
+            } else {
+                rawCrop
+            }
+            val enhanced = toGrayscaleHighContrast(upscaled)
+
+            try {
+                val toSource = Matrix().apply {
+                    postScale(1f / scale, 1f / scale)
+                    postTranslate(left.toFloat(), top.toFloat())
+                }
+
+                val variantResults = mutableListOf<DetectedPlate>()
+                val rawText = recognizeText(upscaled)
+                if (rawText != null) {
+                    variantResults.addAll(extractPlatesFromVisionText(bitmap, rawText, toSource))
+                }
+
+                val shouldRunVariant2 = preferDualVariant || variantResults.isEmpty()
+                if (shouldRunVariant2) {
+                    val enhText = recognizeText(enhanced)
+                    if (enhText != null) {
+                        variantResults.addAll(extractPlatesFromVisionText(bitmap, enhText, toSource))
+                    }
+                }
+
+                val best = deduplicatePlates(variantResults).firstOrNull()
+                if (best != null) {
+                    results.add(best)
+                }
+            } finally {
+                if (enhanced !== upscaled && !enhanced.isRecycled) enhanced.recycle()
+                if (upscaled !== rawCrop && !upscaled.isRecycled) upscaled.recycle()
+                if (!rawCrop.isRecycled) rawCrop.recycle()
+            }
+        }
+        return deduplicatePlates(results)
+    }
+
     private suspend fun detectPlateInCarBox(
         source: Bitmap,
         carBox: RectF,
-        enableRotationFallback: Boolean
+        enableRotationFallback: Boolean,
+        preferDualVariant: Boolean
     ): List<DetectedPlate> {
         val left = (carBox.left + carBox.width() * 0.05f).toInt().coerceIn(0, source.width - 1)
         val top = (carBox.top + carBox.height() * 0.45f).toInt().coerceIn(0, source.height - 1)
@@ -101,18 +206,28 @@ class PlateOcrAnalyzer {
         val enhanced = toGrayscaleHighContrast(upscaled)
 
         try {
-            // Map từ tọa độ ảnh enhanced -> tọa độ ảnh gốc
+            // Map từ tọa độ ảnh enhanced/upscaled -> tọa độ ảnh gốc
             val enhancedToSource = Matrix().apply {
                 postScale(1f / scale, 1f / scale)
                 postTranslate(left.toFloat(), top.toFloat())
             }
 
-            // Quét thẳng 0° trước
-            val straightText = recognizeText(enhanced)
-            if (straightText != null) {
-                val straightPlates = extractPlatesFromVisionText(source, straightText, enhancedToSource)
-                if (straightPlates.isNotEmpty()) return straightPlates
+            // Quét thẳng 0° với 2 biến thể:
+            // - Ảnh tĩnh (preferDualVariant = true): chạy cả 2 biến thể rồi chọn kết quả tốt nhất
+            // - Video (preferDualVariant = false): chạy biến thể 1 trước, chỉ chạy biến thể 2 nếu chưa thấy biển số
+            val straightCandidates = mutableListOf<DetectedPlate>()
+            val rawStraightText = recognizeText(upscaled)
+            if (rawStraightText != null) {
+                straightCandidates.addAll(extractPlatesFromVisionText(source, rawStraightText, enhancedToSource))
             }
+            if (preferDualVariant || straightCandidates.isEmpty()) {
+                val enhStraightText = recognizeText(enhanced)
+                if (enhStraightText != null) {
+                    straightCandidates.addAll(extractPlatesFromVisionText(source, enhStraightText, enhancedToSource))
+                }
+            }
+            val straightDeduped = deduplicatePlates(straightCandidates)
+            if (straightDeduped.isNotEmpty()) return straightDeduped
 
             // Quét bù 2 nấc xoay ±180° (ưu tiên ±25°, ±45° trước; chỉ khi chưa thấy mới quét ±90°, ±135°, 180°)
             if (enableRotationFallback) {
@@ -437,7 +552,10 @@ class PlateOcrAnalyzer {
         return zoomed
     }
 
-    fun close() = recognizer.close()
+    fun close() {
+        plateDetector?.close()
+        recognizer.close()
+    }
 
     companion object {
         private val GPS_DMS_PAIR_REGEX = Regex(

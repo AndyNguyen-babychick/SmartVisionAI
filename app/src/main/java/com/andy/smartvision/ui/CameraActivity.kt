@@ -65,7 +65,7 @@ class CameraActivity : AppCompatActivity() {
         cameraExecutor = Executors.newSingleThreadExecutor()
         faceAnalyzer = FaceAnalyzer()
         objectDetector = ObjectDetectorHelper(this)
-        plateOcrAnalyzer = PlateOcrAnalyzer()
+        plateOcrAnalyzer = PlateOcrAnalyzer(this)
         storage = SessionStorage(this)
 
         binding.btnCloseCamera.setOnClickListener { finish() }

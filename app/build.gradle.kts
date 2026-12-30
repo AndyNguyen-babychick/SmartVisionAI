@@ -56,8 +56,16 @@ android {
     buildFeatures {
         viewBinding = true
     }
-    aaptOptions {
-        noCompress("tflite", "onnx")
+    androidResources {
+        noCompress += listOf("tflite", "onnx")
+    }
+    packaging {
+        jniLibs {
+            pickFirsts += setOf(
+                "**/libtensorflowlite_jni.so",
+                "**/libtensorflowlite_gpu_jni.so"
+            )
+        }
     }
 }
 
@@ -73,6 +81,10 @@ dependencies {
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
+
+    // LiteRT (TensorFlow Lite) cho kiến trúc YOLO 2 tầng (Offline)
+    implementation("com.google.ai.edge.litert:litert:1.0.1")
+    implementation("com.google.ai.edge.litert:litert-gpu:1.0.1")
 
     // CameraX 1.4.1 cho chế độ Quay trực tiếp (Offline)
     implementation("androidx.camera:camera-core:1.4.1")

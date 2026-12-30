@@ -91,7 +91,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         faceAnalyzer = FaceAnalyzer()
-        plateOcrAnalyzer = PlateOcrAnalyzer()
+        plateOcrAnalyzer = PlateOcrAnalyzer(this)
         objectDetector = ObjectDetectorHelper(this)
         videoProcessor = VideoFrameProcessor(this, faceAnalyzer, objectDetector, plateOcrAnalyzer)
         storage = SessionStorage(this)

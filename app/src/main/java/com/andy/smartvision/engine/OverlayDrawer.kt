@@ -95,7 +95,7 @@ object OverlayDrawer {
             plates.mapIndexed { idx, plate ->
                 val color = platePalette[idx % platePalette.size]
                 val matchedCarIdx = if (config.detectVehiclesAndPets) {
-                    val belongsToMotorbike = isCloserToMotorbike(plate.box, motorbikes, cars)
+                    val belongsToMotorbike = shouldExcludeMotorbikePlate(plate.box, motorbikes, cars)
                     if (belongsToMotorbike) null else findBestVehicleIndex(plate.box, cars)
                 } else {
                     null
@@ -248,31 +248,43 @@ object OverlayDrawer {
 
     /**
      * Chặn gắn nhầm biển số xe máy lên ô tô bên cạnh:
-     * trả về true nếu tâm biển số nằm trọn trong khung 1 Xe máy và gần tâm Xe máy hơn Ô tô gần nhất.
+     * trả về true nếu tồn tại khung Xe máy thỏa:
+     * (IoA >= 0.40f) || (moto.box.contains(pcx, pcy) && motoDist < carDist)
      */
-    private fun isCloserToMotorbike(
+    internal fun shouldExcludeMotorbikePlate(
         plateBox: RectF,
         motorbikes: List<VehiclePetItem>,
         cars: List<VehiclePetItem>
     ): Boolean {
         if (motorbikes.isEmpty()) return false
+        val plateArea = (plateBox.width() * plateBox.height()).coerceAtLeast(0f)
         val pcx = plateBox.centerX()
         val pcy = plateBox.centerY()
-        val minMotoDist = motorbikes
-            .filter { it.box.contains(pcx, pcy) }
-            .minOfOrNull { hypot(pcx - it.box.centerX(), pcy - it.box.centerY()) }
-            ?: return false
-
         val minCarDist = cars.minOfOrNull { hypot(pcx - it.box.centerX(), pcy - it.box.centerY()) }
-            ?: return true
-        return minMotoDist < minCarDist
+
+        return motorbikes.any { moto ->
+            val ioa = if (plateArea > 0f) {
+                val interW = (minOf(plateBox.right, moto.box.right) - maxOf(plateBox.left, moto.box.left)).coerceAtLeast(0f)
+                val interH = (minOf(plateBox.bottom, moto.box.bottom) - maxOf(plateBox.top, moto.box.top)).coerceAtLeast(0f)
+                (interW * interH) / plateArea
+            } else {
+                0f
+            }
+            if (ioa >= 0.40f) return@any true
+
+            if (moto.box.contains(pcx, pcy)) {
+                val motoDist = hypot(pcx - moto.box.centerX(), pcy - moto.box.centerY())
+                return@any minCarDist == null || motoDist < minCarDist
+            }
+            false
+        }
     }
 
     /**
      * Ghép biển số vào xe: ưu tiên xe chứa trọn plate.box có diện tích nhỏ nhất;
      * nếu hòa hoặc không chứa trọn thì chọn xe có tâm gần plate.box nhất (trong vùng mở rộng).
      */
-    private fun findBestVehicleIndex(plateBox: RectF, vehicles: List<VehiclePetItem>): Int? {
+    internal fun findBestVehicleIndex(plateBox: RectF, vehicles: List<VehiclePetItem>): Int? {
         if (vehicles.isEmpty()) return null
         val pcx = plateBox.centerX()
         val pcy = plateBox.centerY()
